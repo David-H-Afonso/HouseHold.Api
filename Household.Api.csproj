@@ -1,34 +1,39 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <Project Sdk="Microsoft.NET.Sdk.Web">
     <PropertyGroup>
-        <TargetFramework>net9.0</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
-        <Version>2.0.0</Version>
+        <Version>2.0.1</Version>
     </PropertyGroup>
     <ItemGroup>
         <Compile Remove="Household.Api.Tests\**\*.cs" />
+        <Content Remove="Household.Api.Tests\**\*" />
+        <None Remove="Household.Api.Tests\**\*" />
+        <EmbeddedResource Remove="Household.Api.Tests\**\*" />
     </ItemGroup>
     <ItemGroup>
+        <InternalsVisibleTo Include="Household.Api.Tests" />
+    </ItemGroup>
+    <ItemGroup>
+        <PackageReference Include="AngleSharp" Version="1.10.1" />
         <PackageReference Include="BCrypt.Net-Next"
                           Version="4.0.3" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer"
-                          Version="9.0.0" />
-        <PackageReference Include="Microsoft.AspNetCore.OpenApi"
-                          Version="9.0.0" />
+                          Version="10.0.15" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design"
-                          Version="9.0.0">
+                          Version="10.0.15">
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite"
-                          Version="9.0.0" />
+                          Version="10.0.15" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Tools"
-                          Version="9.0.0">
+                          Version="10.0.15">
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="Swashbuckle.AspNetCore"
-                          Version="7.2.0" />
+                          Version="9.0.3" />
     </ItemGroup>
 </Project>

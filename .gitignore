@@ -1,19 +1,57 @@
-## Ignore build outputs
+# Build and test outputs
 bin/
 obj/
 publish/
+artifacts/
+TestResults/
+coverage/
+*.lscache
+*.nupkg
+*.snupkg
 
-## Sensitive files
+# Machine-specific settings and private data
 .env
+.env.*
+!.env.example
+appsettings.Development.json
+appsettings.Local.json
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+*.bak
+*.backup
+*.dump
+*.key
+*.pem
+*.pfx
+*.p12
+/keys/
 compose-backups/
 
-## IDE
+# Local evidence and tooling
+.tmp/
+.playwright-mcp/
+BEFORE_READY.md
+SECURITY_REVIEW.md
+AI_CONTEXT*.md
+AI_RULES.md
+AGENTS.md
+*.log
 .vs/
 .vscode/
+.idea/
 *.user
-
-## Logs
-*.log
+*.suo
+*.sw?
+.DS_Store
+Thumbs.db
+Desktop.ini
