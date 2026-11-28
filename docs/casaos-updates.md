@@ -13,7 +13,7 @@ Catalog IDs and CasaOS project names are mapped explicitly. For example, catalog
 
 1. Persist `CASAOS_COMPOSE_BACKUP_ROOT` (default `/data/compose-backups`) with the database and Data Protection keys.
 2. In Household Settings -> Apps & providers, save the bridged/LAN CasaOS URL and the access/refresh token pair from the same CasaOS session.
-3. From Apps, queue an individual update. Household requires exact confirmation `UPDATE <catalogAppId>`.
+3. From Apps, queue an individual update for a catalog entry with `canUpdate` enabled.
 
 The token pair and Compose backups remain server-side. Redirects, oversized responses, unsafe project IDs, and targets outside the fixed allowlist are rejected.
 
