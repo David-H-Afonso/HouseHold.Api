@@ -192,6 +192,8 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
                         Name = CasaOsUpdatePolicy.IntegrationName,
                         BaseUrl = baseUrl,
                         Enabled = true,
+                        LastHealthStatus = refreshToken is null ? IntegrationHealthStatus.Unknown : IntegrationHealthStatus.Healthy,
+                        LastCheckedAt = refreshToken is null ? null : DateTime.UtcNow,
                     };
                     _db.Integrations.Add(integration);
                     await _db.SaveChangesAsync(cancellationToken);
@@ -209,6 +211,8 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
                 }
 
                 await ReplaceSecretsAsync(integrationId.Value, accessToken, refreshToken, cancellationToken);
+                if (refreshToken is not null)
+                    await SaveConnectionStatusAsync(integrationId.Value, IntegrationHealthStatus.Healthy, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 _db.ChangeTracker.Clear();
                 return ToConfigDto(await LoadIntegrationAsync(cancellationToken));
@@ -264,7 +268,7 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
     {
         var availability = CasaOsUpdatePolicy.AppIds.ToDictionary(appId => appId, _ => (bool?)null, StringComparer.Ordinal);
         var connection = await GetConnectionAsync(cancellationToken);
-        if (connection is null)
+        if (connection is null || connection.Rejected)
             return new CasaOsAppCapabilities(false, availability);
 
         try
@@ -592,7 +596,7 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
         }
 
         if (response.StatusCode == HttpStatusCode.Unauthorized
-            && await TryRefreshConnectionAsync(connection, cancellationToken))
+            && await TryRefreshConnectionAsync(connection, cancellationToken, reuseNewerToken: true))
         {
             response.Dispose();
             try
@@ -682,7 +686,7 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
             "casaos_not_configured"
         );
 
-    private async Task<bool> TryRefreshConnectionAsync(Connection connection, CancellationToken cancellationToken)
+    private async Task<bool> TryRefreshConnectionAsync(Connection connection, CancellationToken cancellationToken, bool reuseNewerToken = false)
     {
         if (string.IsNullOrWhiteSpace(connection.RawRefreshToken))
             return false;
@@ -696,11 +700,22 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
             if (latest.IntegrationId != connection.IntegrationId
                 || !HasSameAuthority(latest.BaseUrl, connection.BaseUrl))
                 return false;
+            if (reuseNewerToken && latest.RawToken != connection.RawToken)
+            {
+                connection.RawToken = latest.RawToken;
+                connection.RawRefreshToken = latest.RawRefreshToken;
+                return true;
+            }
+            if (latest.Rejected) return false;
 
-            var rotated = await RequestTokenPairAsync(latest.BaseUrl, latest.RawRefreshToken, cancellationToken);
+            using var refreshBudget = new CancellationTokenSource(_httpClient.Timeout);
+            var rotated = await RequestTokenPairAsync(latest.BaseUrl, latest.RawRefreshToken, refreshBudget.Token);
             if (rotated is null)
+            {
+                await SaveConnectionStatusAsync(latest.IntegrationId, IntegrationHealthStatus.Degraded, CancellationToken.None);
                 return false;
-            var integration = await LoadIntegrationAsync(cancellationToken);
+            }
+            var integration = await LoadIntegrationAsync(CancellationToken.None);
             if (integration is null)
                 return false;
 
@@ -713,11 +728,12 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
             _db.ChangeTracker.Clear();
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+                await using var transaction = await _db.Database.BeginTransactionAsync(CancellationToken.None);
                 try
                 {
-                    await ReplaceSecretsAsync(integrationId, rotated.AccessToken, rotated.RefreshToken, cancellationToken);
-                    await transaction.CommitAsync(cancellationToken);
+                    await ReplaceSecretsAsync(integrationId, rotated.AccessToken, rotated.RefreshToken, CancellationToken.None);
+                    await SaveConnectionStatusAsync(integrationId, IntegrationHealthStatus.Healthy, CancellationToken.None);
+                    await transaction.CommitAsync(CancellationToken.None);
                     break;
                 }
                 catch (DbUpdateException) when (attempt == 0)
@@ -735,6 +751,8 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
             exception is HttpRequestException or TaskCanceledException or JsonException or CryptographicException or ArgumentException or DbUpdateException)
         {
             _logger.LogWarning("CasaOS token refresh failed ({ErrorType})", exception.GetType().Name);
+            if (exception is HttpRequestException or TaskCanceledException or JsonException)
+                await SaveConnectionStatusAsync(connection.IntegrationId, IntegrationHealthStatus.Offline, CancellationToken.None);
             return false;
         }
         finally
@@ -759,7 +777,8 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
         if (!response.IsSuccessStatusCode)
         {
             _logger.LogWarning("CasaOS token refresh was rejected with HTTP {StatusCode}", (int)response.StatusCode);
-            return null;
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) return null;
+            throw new HttpRequestException("CasaOS renewal endpoint is unavailable.");
         }
 
         var content = await ReadBoundedAsync(response.Content, _maxJsonBytes, "CasaOS refresh response", cancellationToken);
@@ -767,14 +786,14 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
         if (!document.RootElement.TryGetProperty("success", out var success)
             || !success.TryGetInt32(out var successCode)
             || successCode != 200)
-            return null;
+            throw new JsonException("Unexpected CasaOS refresh response.");
         var payload = document.RootElement.TryGetProperty("data", out var data) ? data : document.RootElement;
         var accessToken = ReadJsonString(payload, "access_token", "accessToken");
         var nextRefreshToken = ReadJsonString(payload, "refresh_token", "refreshToken");
         if (accessToken is null || nextRefreshToken is null)
         {
             _logger.LogWarning("CasaOS token refresh response did not contain both rotated tokens");
-            return null;
+            throw new JsonException("Incomplete CasaOS refresh response.");
         }
 
         return new TokenPair(NormalizeRawJwt(accessToken), NormalizeRawJwt(nextRefreshToken));
@@ -809,8 +828,23 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
     {
         var hasToken = integration?.Secrets.Any(item => item.SecretKey == CasaOsUpdatePolicy.TokenSecretKey) == true;
         var hasRefreshToken = integration?.Secrets.Any(item => item.SecretKey == CasaOsUpdatePolicy.RefreshTokenSecretKey) == true;
-        return new CasaOsUpdateConfigDto(TryBuildConnection(integration, out _), hasToken, hasRefreshToken);
+        var configured = TryBuildConnection(integration, out _);
+        var state = !configured ? (hasToken ? "unreadable" : "not_configured") : !hasRefreshToken ? "renewal_missing"
+            : integration!.LastHealthStatus switch
+            {
+                IntegrationHealthStatus.Healthy => "connected",
+                IntegrationHealthStatus.Degraded => "reconnect_required",
+                IntegrationHealthStatus.Offline => "unreachable",
+                _ => "pending",
+            };
+        return new CasaOsUpdateConfigDto(configured, hasToken, hasRefreshToken, state,
+            integration?.LastCheckedAt is { } time ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null);
     }
+
+    private Task<int> SaveConnectionStatusAsync(Guid id, IntegrationHealthStatus status, CancellationToken ct) =>
+        _db.Integrations.Where(item => item.Id == id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(item => item.LastHealthStatus, status)
+            .SetProperty(item => item.LastCheckedAt, DateTime.UtcNow), ct);
 
     private bool TryBuildConnection(Integration? integration, out Connection? connection)
     {
@@ -825,7 +859,10 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
             var rawToken = NormalizeRawJwt(_tokenProtector.Unprotect(secret.ProtectedValue));
             var refreshSecret = integration.Secrets.SingleOrDefault(item => item.SecretKey == CasaOsUpdatePolicy.RefreshTokenSecretKey);
             var rawRefreshToken = refreshSecret is null ? null : NormalizeRawJwt(_tokenProtector.Unprotect(refreshSecret.ProtectedValue));
-            connection = new Connection(integration.Id, baseUrl, rawToken, rawRefreshToken);
+            connection = new Connection(integration.Id, baseUrl, rawToken, rawRefreshToken)
+            {
+                Rejected = integration.LastHealthStatus == IntegrationHealthStatus.Degraded,
+            };
             return true;
         }
         catch (Exception exception) when (
@@ -1486,6 +1523,7 @@ public sealed class CasaOsUpdateService : ICasaOsUpdateService
         public string BaseUrl { get; } = baseUrl;
         public string RawToken { get; set; } = rawToken;
         public string? RawRefreshToken { get; set; } = rawRefreshToken;
+        public bool Rejected { get; init; }
     }
 
     private sealed record TokenPair(string AccessToken, string RefreshToken);

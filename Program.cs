@@ -22,6 +22,7 @@ using Household.Api.Middleware;
 using Household.Api.Models.Auth;
 using Household.Api.Operations;
 using Household.Api.Services;
+using Household.Api.Tracking;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
@@ -70,6 +71,7 @@ ApplyEnvOverrideInt(builder.Configuration, "DockerSettings:CommandTimeoutSeconds
 ApplyEnvOverrideInt(builder.Configuration, "DockerSettings:LogTailLines", "DOCKER_LOG_TAIL_LINES");
 ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:PublicUrl", "HOUSEHOLD_PUBLIC_URL");
 ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:ApiPublicUrl", "HOUSEHOLD_API_PUBLIC_URL");
+ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:HostedIntegrationHome", "HOUSEHOLD_HOSTED_INTEGRATION_HOME");
 ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:ClientId", "HOUSEHOLD_CLIENT_ID");
 ApplyEnvOverride(
     builder.Configuration,
@@ -177,6 +179,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     if (dbSettings.EnableSensitiveDataLogging)
         options.EnableSensitiveDataLogging();
 });
+builder.AddTracking(dbPath);
 
 // ── Authentication & Authorization ────────────────────────────────────────────
 var jwtSettings = builder.Configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>() ?? new();
@@ -205,9 +208,9 @@ builder
             OnAuthenticationFailed = ctx =>
             {
                 var logger = ctx.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>();
-                if (ctx.Exception.Message.Contains("expired"))
-                    logger.LogWarning("JWT token expired");
-                else
+                if (ctx.Exception is SecurityTokenException)
+                    logger.LogDebug("JWT authentication rejected ({ErrorType})", ctx.Exception.GetType().Name);
+                else if (!ctx.HttpContext.RequestAborted.IsCancellationRequested)
                     logger.LogError(ctx.Exception, "JWT authentication failed");
                 return Task.CompletedTask;
             },
@@ -221,12 +224,25 @@ builder
                     return;
                 }
                 var db = ctx.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
-                var userState = await db.Users
-                    .AsNoTracking()
-                    .Where(user => user.Id == parsedUserId && user.IsActive)
-                    .Select(user => new { user.SessionVersion, user.RequiresPasswordChange })
-                    .SingleOrDefaultAsync(ctx.HttpContext.RequestAborted);
-                if (userState is null || userState.SessionVersion != parsedVersion)
+                (int Version, bool RequiresPasswordChange) userState;
+                try
+                {
+                    var state = await db.Users.AsNoTracking().Where(user => user.Id == parsedUserId && user.IsActive)
+                        .Select(user => new { user.SessionVersion, user.RequiresPasswordChange })
+                        .SingleOrDefaultAsync(ctx.HttpContext.RequestAborted);
+                    if (state is null)
+                    {
+                        ctx.Fail("Session is no longer valid.");
+                        return;
+                    }
+                    userState = (state.SessionVersion, state.RequiresPasswordChange);
+                }
+                catch (OperationCanceledException) when (ctx.HttpContext.RequestAborted.IsCancellationRequested)
+                {
+                    ctx.NoResult();
+                    return;
+                }
+                if (userState.Version != parsedVersion)
                 {
                     ctx.Fail("Session is no longer valid.");
                     return;
@@ -284,6 +300,12 @@ builder.Services.AddRateLimiter(options =>
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(30, TimeSpan.FromMinutes(1))));
     options.AddPolicy("mutation", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(60, TimeSpan.FromMinutes(1))));
+    options.AddPolicy("writes", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(30, TimeSpan.FromMinutes(1))));
+    options.AddPolicy("manga-sources", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(12, TimeSpan.FromMinutes(1))));
+    options.AddPolicy("manga-covers", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(90, TimeSpan.FromMinutes(1))));
     options.AddPolicy("app-read", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(12, TimeSpan.FromMinutes(1))));
     options.AddPolicy("seerr-read", context => RateLimitPartition.GetFixedWindowLimiter(
@@ -417,6 +439,8 @@ builder.Services.AddSingleton<IIntegrationRegistry, IntegrationRegistry>();
 builder.Services.AddScoped<IIntegrationService, IntegrationService>();
 builder.Services.AddScoped<IIntegrationHealthService, IntegrationHealthService>();
 builder.Services.AddScoped<IDashboardAggregationService, DashboardAggregationService>();
+builder.Services.AddScoped<DashboardReadingsService>();
+builder.Services.AddHostedService<DashboardReadingsWorker>();
 builder.Services.AddScoped<IIntegrationActionLogService, IntegrationActionLogService>();
 builder.Services.AddScoped<IUserSettingsService, UserSettingsService>();
 builder.Services.AddScoped<IUserAdministrationService, UserAdministrationService>();
@@ -451,6 +475,7 @@ builder.Services.AddHttpClient("AppHealth", client => client.Timeout = TimeSpan.
 builder.Services.AddSingleton<HouseholdProviderRegistry>();
 builder.Services.AddSingleton<HouseholdConnectionCoordinator>();
 builder.Services.AddScoped<HouseholdConsumerConnectionService>();
+builder.Services.AddHostedService<ProviderRenewalWorker>();
 builder.Services.AddScoped<IHouseholdProviderAccessService>(services =>
     services.GetRequiredService<HouseholdConsumerConnectionService>()
 );
@@ -482,8 +507,9 @@ using (var scope = app.Services.CreateScope())
     await scope.ServiceProvider.GetRequiredService<AppCatalogBootstrapper>().EnsureSeededAsync(CancellationToken.None);
     await scope.ServiceProvider.GetRequiredService<ISeerrService>().EnsureBootstrapConfigAsync(CancellationToken.None);
 }
+await app.Services.InitializeTrackingAsync();
 
-var adminCommandExitCode = await AdminRecoveryCommand.TryRunAsync(args, app.Services);
+var adminCommandExitCode = await TrackingImport.RunCommandAsync(args, app.Services) ?? await AdminRecoveryCommand.TryRunAsync(args, app.Services);
 if (adminCommandExitCode.HasValue)
 {
     Environment.ExitCode = adminCommandExitCode.Value;
@@ -597,6 +623,7 @@ app.MapJellyfinEndpoints();
 app.MapGitHubActionsEndpoints();
 app.MapCasaOsUpdateEndpoints();
 app.MapSeerrEndpoints();
+app.MapTracking();
 
 app.Run();
 

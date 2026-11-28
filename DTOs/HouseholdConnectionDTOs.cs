@@ -13,7 +13,8 @@ public record HouseholdConnectionDto(
     IReadOnlyList<string> GrantedScopes,
     DateTime? ConnectedAt,
     DateTime? LastValidatedAt,
-    string? LastError
+    string? LastError,
+    string? HostedSettingsUrl = null
 );
 
 public record HouseholdAuthorizationResponse(string AuthorizationUrl);

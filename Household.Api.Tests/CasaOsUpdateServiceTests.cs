@@ -168,6 +168,31 @@ public sealed class CasaOsUpdateServiceTests
     }
 
     [Fact]
+    public async Task RejectedRenewalIsReportedAndIsNotRetriedUntilCredentialsChange()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        using var temp = TempDirectory.Create();
+        var reject = false;
+        var handler = new RecordingHandler(_ => reject ? new HttpResponseMessage(HttpStatusCode.Unauthorized) : JsonResponse(
+            "{\"success\":200,\"data\":{\"access_token\":\"header.rotated-access.signature\",\"refresh_token\":\"header.rotated-refresh.signature\"}}"));
+        var service = CreateService(fixture, handler, new EphemeralDataProtectionProvider(), temp.Path);
+        var configured = await service.UpdateConfigAsync(new("http://casaos.lan", RawToken, RawRefreshToken), CancellationToken.None);
+        Assert.Equal("connected", configured.ConnectionState);
+
+        reject = true;
+        Assert.False(await service.RefreshTokenAsync(CancellationToken.None));
+        var broken = await service.GetConfigAsync(CancellationToken.None);
+        Assert.Equal("reconnect_required", broken.ConnectionState);
+        Assert.NotNull(broken.LastCheckedAt);
+        Assert.False(await service.RefreshTokenAsync(CancellationToken.None));
+        Assert.Equal(2, handler.Requests.Count);
+
+        reject = false;
+        var restored = await service.UpdateConfigAsync(new("http://casaos.lan", RawToken, RawRefreshToken), CancellationToken.None);
+        Assert.Equal("connected", restored.ConnectionState);
+    }
+
+    [Fact]
     public async Task Update_DoesNotRefreshOrRetryCredentialsAfterServerChangesMidRequest()
     {
         await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();

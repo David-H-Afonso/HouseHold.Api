@@ -17,6 +17,7 @@ public enum HouseholdAuthorizeResultKind
     Success,
     UnknownProvider,
     NotConfigured,
+    HostedOnly,
 }
 
 public record HouseholdAuthorizeResult(HouseholdAuthorizeResultKind Kind, string? AuthorizationUrl = null);
@@ -90,6 +91,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
     {
         if (!_providers.TryGet(providerId, out var provider))
             return new HouseholdAuthorizeResult(HouseholdAuthorizeResultKind.UnknownProvider);
+        if (provider.HostedSettingsUrl is not null)
+            return new HouseholdAuthorizeResult(HouseholdAuthorizeResultKind.HostedOnly);
         if (!provider.Configured || provider.RedirectUri is null)
             return new HouseholdAuthorizeResult(HouseholdAuthorizeResultKind.NotConfigured);
 
@@ -127,6 +130,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
     {
         if (!_providers.TryGet(providerId, out var provider))
             return CallbackFailure(providerId, "unknown_provider");
+        if (provider.HostedSettingsUrl is not null)
+            return CallbackFailure(providerId, "provider_link_hosted");
         if (!provider.Configured || provider.RedirectUri is null || provider.BaseUrl is null)
             return CallbackFailure(providerId, "provider_not_configured");
         if (string.IsNullOrEmpty(state) || state.Length > 128)
@@ -299,14 +304,16 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
     )
     {
         if (!_providers.TryGet(providerId, out var provider) || !provider.Configured || provider.BaseUrl is null)
-            return new HouseholdProviderAccessResult(HouseholdProviderAccessStatus.ProviderUnavailable);
+            return new HouseholdProviderAccessResult(HouseholdProviderAccessStatus.NotConfigured);
+
+        var linkRequired = provider.HostedSettingsUrl is null ? HouseholdProviderAccessStatus.ConnectionRequired : HouseholdProviderAccessStatus.HostedOnly;
 
         var connection = await _db.HouseholdConsumerConnections.SingleOrDefaultAsync(
             item => item.UserId == userId && item.Provider == provider.Id,
             cancellationToken
         );
         if (connection is null || connection.Status is HouseholdConnectionStatus.Disconnected or HouseholdConnectionStatus.Expired)
-            return new HouseholdProviderAccessResult(HouseholdProviderAccessStatus.ConnectionRequired);
+            return new HouseholdProviderAccessResult(linkRequired);
 
         var grantedScopes = SplitScopes(connection.GrantedScopes);
         if (!grantedScopes.Contains(requiredScope))
@@ -323,7 +330,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         {
             return new HouseholdProviderAccessResult(
                 connection.Status == HouseholdConnectionStatus.Expired
-                    ? HouseholdProviderAccessStatus.ConnectionRequired
+                    ? linkRequired
                     : HouseholdProviderAccessStatus.ProviderUnavailable
             );
         }
@@ -334,6 +341,30 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             provider.BaseUrl,
             connection.ProtectedAccessToken
         );
+    }
+
+    internal async Task<IReadOnlyList<Guid>> GetRenewalsDueAsync(CancellationToken ct)
+    {
+        var allowed = _providers.GetAll().Where(provider => provider.Configured).Select(provider => provider.Id).ToArray();
+        var now = DateTime.UtcNow;
+        var idleCutoff = now.AddHours(-24);
+        var expiryCutoff = now.AddHours(2);
+        var retryCutoff = now.AddMinutes(-5);
+        return await _db.HouseholdConsumerConnections.AsNoTracking()
+            .Where(item => item.User.IsActive && !item.User.RequiresPasswordChange && allowed.Contains(item.Provider)
+                && (item.Status == HouseholdConnectionStatus.Connected || item.LastError == "provider_unavailable")
+                && (item.AccessTokenExpiresAt < idleCutoff || item.RefreshTokenExpiresAt < expiryCutoff)
+                && (item.LastError != "provider_unavailable" || item.LastValidatedAt < retryCutoff))
+            .OrderBy(item => item.RefreshTokenExpiresAt)
+            .Select(item => item.Id).ToListAsync(ct);
+    }
+
+    internal async Task RenewAsync(Guid connectionId, CancellationToken ct)
+    {
+        var connection = await _db.HouseholdConsumerConnections.SingleOrDefaultAsync(item => item.Id == connectionId
+            && item.User.IsActive && !item.User.RequiresPasswordChange, ct);
+        if (connection is null || !_providers.TryGet(connection.Provider, out var provider) || !provider.Configured) return;
+        await GetAccessTokenAsync(connection, provider, true, connection.ProtectedAccessToken, ct);
     }
 
     public async Task<HouseholdDisconnectResult> DisconnectAsync(
@@ -420,6 +451,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         CancellationToken cancellationToken
     )
     {
+        if (connection.Status is HouseholdConnectionStatus.Disconnected or HouseholdConnectionStatus.Expired)
+            return null;
         if (!forceRefresh && connection.AccessTokenExpiresAt > DateTime.UtcNow.AddSeconds(30))
         {
             var storedToken = TryUnprotectAccessToken(connection);
@@ -433,6 +466,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         try
         {
             await _db.Entry(connection).ReloadAsync(cancellationToken);
+            if (_db.Entry(connection).State == EntityState.Detached || connection.Status is HouseholdConnectionStatus.Disconnected or HouseholdConnectionStatus.Expired)
+                return null;
             if (
                 forceRefresh
                 && failedProtectedAccessToken is not null
@@ -457,6 +492,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
                 await SetFailureAsync(connection, HouseholdConnectionStatus.Expired, "refresh_token_expired", cancellationToken);
                 return null;
             }
+            if (connection.LastError == "provider_unavailable" && connection.LastValidatedAt > DateTime.UtcNow.AddSeconds(-30))
+                return null;
 
             string refreshToken;
             try
@@ -469,19 +506,27 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
                 return null;
             }
 
-            var response = await SendTokenRequestAsync(
-                provider,
-                new { grantType = "refresh_token", clientId = _providers.ClientId, refreshToken },
-                cancellationToken
-            );
+            // After starting a rotation, complete and persist it even if the initiating browser request ends.
+            using var refreshBudget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            ProviderResponse<TokenResponse> response;
+            try
+            {
+                response = await SendTokenRequestAsync(provider,
+                    new { grantType = "refresh_token", clientId = _providers.ClientId, refreshToken }, refreshBudget.Token);
+            }
+            catch (OperationCanceledException) when (refreshBudget.IsCancellationRequested)
+            {
+                response = ProviderResponse<TokenResponse>.Failure(null);
+            }
             if (!response.IsSuccess || response.Value is null)
             {
-                var expired = response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized;
+                var invalidClient = response.Error == "invalid_client";
+                var expired = response.Error == "invalid_grant" || response.StatusCode == HttpStatusCode.Unauthorized && !invalidClient;
                 await SetFailureAsync(
                     connection,
                     expired ? HouseholdConnectionStatus.Expired : HouseholdConnectionStatus.Error,
-                    expired ? "refresh_token_expired" : "provider_unavailable",
-                    cancellationToken
+                    expired ? "refresh_token_expired" : invalidClient ? "provider_not_configured" : "provider_unavailable",
+                    CancellationToken.None
                 );
                 return null;
             }
@@ -494,14 +539,15 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
                 || !string.Equals(validated.AccountId, connection.AccountId, StringComparison.Ordinal)
             )
             {
-                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "identity_validation_failed", cancellationToken);
+                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "identity_validation_failed", CancellationToken.None);
                 return null;
             }
 
             ApplyTokens(connection, validated, DateTime.UtcNow);
             connection.Status = HouseholdConnectionStatus.Connected;
             connection.LastError = null;
-            await _db.SaveChangesAsync(cancellationToken);
+            connection.LastValidatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(CancellationToken.None);
             return validated.AccessToken;
         }
         finally
@@ -553,12 +599,17 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             using var response = await _httpClientFactory
                 .CreateClient("HouseholdProviders")
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-                return ProviderResponse<T>.Failure(response.StatusCode);
             if (response.Content.Headers.ContentLength > MaxProviderResponseBytes)
                 return ProviderResponse<T>.Failure(response.StatusCode);
 
             await response.Content.LoadIntoBufferAsync(MaxProviderResponseBytes, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized))
+                    return ProviderResponse<T>.Failure(response.StatusCode);
+                var error = await ReadProviderErrorAsync(response.Content, cancellationToken);
+                return ProviderResponse<T>.Failure(response.StatusCode, error);
+            }
             var value = await JsonSerializer.DeserializeAsync<T>(
                 await response.Content.ReadAsStreamAsync(cancellationToken),
                 JsonOptions,
@@ -575,6 +626,22 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         {
             return ProviderResponse<T>.Failure(null);
         }
+    }
+
+    private static async Task<string?> ReadProviderErrorAsync(HttpContent content, CancellationToken ct)
+    {
+        try
+        {
+            using var json = await JsonDocument.ParseAsync(await content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return null;
+            foreach (var key in new[] { "error", "code", "message" })
+            {
+                if (json.RootElement.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String
+                    && field.GetString() is "invalid_grant" or "invalid_client") return field.GetString();
+            }
+        }
+        catch (JsonException) { }
+        return null;
     }
 
     private ValidatedToken? ValidateTokenResponse(
@@ -702,12 +769,13 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             provider.Configured,
             provider.OpenUrl,
             connection.Status,
-            connection.Status == HouseholdConnectionStatus.Connected ? connection.AccountDisplayName : null,
-            connection.Status == HouseholdConnectionStatus.Connected ? connection.AccountId : null,
+            connection.Status == HouseholdConnectionStatus.Connected || connection.LastError == "provider_unavailable" ? connection.AccountDisplayName : null,
+            connection.Status == HouseholdConnectionStatus.Connected || connection.LastError == "provider_unavailable" ? connection.AccountId : null,
             SplitScopes(connection.GrantedScopes).Order(StringComparer.Ordinal).ToList(),
             connection.ConnectedAt,
             connection.LastValidatedAt,
-            connection.LastError
+            connection.LastError,
+            provider.HostedSettingsUrl
         );
 
     private static HouseholdConnectionDto ToDisconnectedDto(HouseholdProviderDefinition provider) =>
@@ -722,7 +790,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             [],
             null,
             null,
-            null
+            null,
+            provider.HostedSettingsUrl
         );
 
     private static HashSet<string> SplitScopes(string? scopes) =>
@@ -733,11 +802,11 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
     private static string JoinScopes(IEnumerable<string> scopes) =>
         string.Join(' ', scopes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
 
-    private sealed record ProviderResponse<T>(HttpStatusCode? StatusCode, T? Value, bool IsSuccess)
+    private sealed record ProviderResponse<T>(HttpStatusCode? StatusCode, T? Value, bool IsSuccess, string? Error = null)
     {
         public static ProviderResponse<T> Success(HttpStatusCode statusCode, T value) => new(statusCode, value, true);
 
-        public static ProviderResponse<T> Failure(HttpStatusCode? statusCode) => new(statusCode, default, false);
+        public static ProviderResponse<T> Failure(HttpStatusCode? statusCode, string? error = null) => new(statusCode, default, false, error);
     }
 
     private sealed class TokenResponse

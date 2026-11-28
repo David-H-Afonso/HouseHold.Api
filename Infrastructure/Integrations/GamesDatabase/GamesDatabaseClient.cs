@@ -196,7 +196,7 @@ public class GamesDatabaseClient : HouseholdProviderClientBase, IGamesDatabaseCl
             cancellationToken
         );
         if (access.Status != HouseholdProviderAccessStatus.Success || access.AccessToken is null || access.BaseUrl is null)
-            throw ToGatewayException(access.Status);
+            throw IntegrationGatewayException.FromProviderAccess(access.Status, "Games Database");
 
         using var request = new HttpRequestMessage(method, BuildRequestUri(access.BaseUrl, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access.AccessToken);
@@ -303,16 +303,6 @@ public class GamesDatabaseClient : HouseholdProviderClientBase, IGamesDatabaseCl
             }
         }
     }
-
-    private static IntegrationGatewayException ToGatewayException(HouseholdProviderAccessStatus status) =>
-        status switch
-        {
-            HouseholdProviderAccessStatus.MissingScope =>
-                new IntegrationGatewayException(HttpStatusCode.Forbidden, "Games Database permission is missing."),
-            HouseholdProviderAccessStatus.ProviderUnavailable =>
-                new IntegrationGatewayException(HttpStatusCode.BadGateway, "Games Database is unavailable."),
-            _ => new IntegrationGatewayException(HttpStatusCode.Conflict, "Connect Games Database to continue."),
-        };
 
     private string? BuildOpenUrl(int id)
     {

@@ -23,6 +23,15 @@ public class ErrorHandlingMiddleware
         {
             await _next(context);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // Navigation and cancelled browser reads are expected; there is no response to send.
+        }
+        catch (IntegrationGatewayException exception)
+        {
+            _logger.LogDebug("Integration returned {Code} ({StatusCode})", exception.Code, (int)exception.StatusCode);
+            await HandleExceptionAsync(context, exception);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception");

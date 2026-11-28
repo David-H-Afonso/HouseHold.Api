@@ -38,6 +38,7 @@ public class AppDbContext : DbContext
     public DbSet<Integration> Integrations { get; set; }
     public DbSet<IntegrationSecret> IntegrationSecrets { get; set; }
     public DbSet<DashboardWidget> DashboardWidgets { get; set; }
+    public DbSet<DashboardReading> DashboardReadings { get; set; }
     public DbSet<IntegrationActionLog> IntegrationActionLogs { get; set; }
     public DbSet<AppLauncherItem> AppLauncherItems { get; set; }
     public DbSet<AllowedComposeApp> AllowedComposeApps { get; set; }
@@ -205,6 +206,15 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<DashboardReading>(entity =>
+        {
+            entity.HasKey(reading => new { reading.UserId, reading.WidgetType });
+            entity.Property(reading => reading.WidgetType).HasMaxLength(32);
+            entity.Property(reading => reading.InputKey).HasMaxLength(64);
+            entity.Property(reading => reading.ErrorCode).HasMaxLength(64);
+            entity.HasOne(reading => reading.User).WithMany().HasForeignKey(reading => reading.UserId);
+        });
 
         // ── User ──────────────────────────────────────────────────────────────
         modelBuilder.Entity<User>(e =>

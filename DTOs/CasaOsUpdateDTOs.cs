@@ -2,7 +2,8 @@ using Household.Api.Models.Integrations;
 
 namespace Household.Api.DTOs;
 
-public sealed record CasaOsUpdateConfigDto(bool Configured, bool HasToken, bool HasRefreshToken);
+public sealed record CasaOsUpdateConfigDto(
+    bool Configured, bool HasToken, bool HasRefreshToken, string? ConnectionState = null, DateTime? LastCheckedAt = null);
 
 public sealed record UpdateCasaOsUpdateConfigRequest(string InternalBaseUrl, string? RawToken, string? RawRefreshToken = null);
 

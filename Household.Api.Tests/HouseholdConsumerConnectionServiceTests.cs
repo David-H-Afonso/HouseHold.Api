@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Net;
+using System.Net.Http.Json;
 using Household.Api.Application.Interfaces;
 using Household.Api.Application.Services;
 using Household.Api.Configuration;
@@ -153,6 +155,32 @@ public class HouseholdConsumerConnectionServiceTests
         Assert.Equal(HouseholdProviderAccessStatus.MissingScope, missingScope.Status);
     }
 
+    [Fact]
+    public async Task RenewalIsScheduledWithoutAVisitAndRotatesOnlyTheStoredGrant()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        var user = await fixture.AddUserAsync("idle@example.test");
+        var row = CreateConnection(user.Id, "Idle account", HouseholdConnectionStatus.Connected);
+        var protection = new EphemeralDataProtectionProvider();
+        var protector = protection.CreateProtector("Household.ConsumerConnections.Tokens.v1");
+        row.ProtectedAccessToken = protector.Protect("old-access");
+        row.ProtectedRefreshToken = protector.Protect("old-refresh");
+        row.AccessTokenExpiresAt = DateTime.UtcNow.AddDays(-2);
+        fixture.Db.HouseholdConsumerConnections.Add(row);
+        await fixture.Db.SaveChangesAsync();
+        using var handler = new RefreshHandler(row);
+        using var client = new HttpClient(handler);
+        var service = new HouseholdConsumerConnectionService(fixture.Db, CreateRegistry(), new HouseholdConnectionCoordinator(),
+            new TestHttpClientFactory(client), protection);
+
+        Assert.Equal(row.Id, Assert.Single(await service.GetRenewalsDueAsync(CancellationToken.None)));
+        await service.RenewAsync(row.Id, CancellationToken.None);
+
+        Assert.Equal(1, handler.Count);
+        Assert.Equal("new-refresh", protector.Unprotect(row.ProtectedRefreshToken));
+        Assert.Empty(await service.GetRenewalsDueAsync(CancellationToken.None));
+    }
+
     private static User CreateUser(string email) =>
         new() { Email = email, UserName = email, PasswordHash = "test", IsActive = true };
 
@@ -192,8 +220,30 @@ public class HouseholdConsumerConnectionServiceTests
             )
         );
 
-    private sealed class TestHttpClientFactory : IHttpClientFactory
+    private sealed class TestHttpClientFactory(HttpClient? client = null) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new();
+        public HttpClient CreateClient(string name) => client ?? new();
+    }
+
+    private sealed class RefreshHandler(HouseholdConsumerConnection row) : HttpMessageHandler
+    {
+        public int Count { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Count++;
+            Assert.EndsWith("/api/integrations/household/v1/token", request.RequestUri!.AbsolutePath);
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal("old-refresh", payload.RootElement.GetProperty("refreshToken").GetString());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    tokenType = "Bearer", accessToken = "new-access", refreshToken = "new-refresh", expiresIn = 900, refreshExpiresIn = 2592000,
+                    scope = row.GrantedScopes, connectionId = row.SourceConnectionId,
+                    account = new { id = row.AccountId, displayName = row.AccountDisplayName },
+                }),
+            };
+        }
     }
 }

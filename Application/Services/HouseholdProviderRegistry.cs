@@ -12,7 +12,8 @@ public sealed record HouseholdProviderDefinition(
     string ConsentPath,
     IReadOnlyList<string> Scopes,
     bool Configured,
-    string? RedirectUri
+    string? RedirectUri,
+    string? HostedSettingsUrl = null
 );
 
 public class HouseholdProviderRegistry
@@ -58,7 +59,7 @@ public class HouseholdProviderRegistry
         string challenge
     )
     {
-        if (!provider.Configured || provider.OpenUrl is null || provider.RedirectUri is null)
+        if (!provider.Configured || provider.OpenUrl is null || provider.RedirectUri is null || provider.HostedSettingsUrl is not null)
             return null;
 
         var consentUrl = $"{provider.OpenUrl.TrimEnd('/')}{provider.ConsentPath}";
@@ -103,6 +104,11 @@ public class HouseholdProviderRegistry
             ? $"{apiPublicUrl}/integrations/callback/{template.Id}"
             : null;
         var configured = hasBaseUrl && hasOpenUrl && redirectUri is not null && TryGetAbsoluteHttpUrl(redirectUri, out _);
+        var hostedSettings = configured && !new Uri(baseUrl).IsLoopback
+            && TryGetAbsoluteHttpUrl(_settings.HostedIntegrationHome, out var hostedHome)
+            && new Uri(hostedHome) is { Scheme: "https", Query.Length: 0, Fragment.Length: 0 }
+            ? $"{hostedHome}/settings/integrations#connection-{template.Id}"
+            : null;
 
         return new HouseholdProviderDefinition(
             template.Id,
@@ -112,7 +118,8 @@ public class HouseholdProviderRegistry
             template.ConsentPath,
             template.Scopes,
             configured,
-            redirectUri
+            redirectUri,
+            hostedSettings
         );
     }
 

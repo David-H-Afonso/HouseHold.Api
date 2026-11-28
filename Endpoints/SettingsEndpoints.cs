@@ -25,7 +25,8 @@ public static class SettingsEndpoints
         {
             var userId = context.GetUserId();
             if (userId is null) return Results.Unauthorized();
-            if (request.JellyfinUserId is not null && !request.ClearJellyfinUserId)
+            if (request.JellyfinUserId is { } mappedUser && !request.ClearJellyfinUserId
+                && !string.Equals((await service.GetPreferencesAsync(userId.Value, ct)).JellyfinUserId, mappedUser.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 try
                 {

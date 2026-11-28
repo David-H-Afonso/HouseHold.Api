@@ -6,6 +6,8 @@ public enum HouseholdProviderAccessStatus
     ConnectionRequired,
     MissingScope,
     ProviderUnavailable,
+    NotConfigured,
+    HostedOnly,
 }
 
 public sealed record HouseholdProviderAccessResult(

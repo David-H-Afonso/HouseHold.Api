@@ -6,6 +6,7 @@ public class HouseholdConnectionSettings
 
     public string? PublicUrl { get; set; }
     public string? ApiPublicUrl { get; set; }
+    public string? HostedIntegrationHome { get; set; }
     public string ClientId { get; set; } = "household";
     public string DataProtectionKeysPath { get; set; } = "/data/keys";
     public string? DoItBaseUrl { get; set; }

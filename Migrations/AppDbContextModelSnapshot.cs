@@ -15,7 +15,7 @@ namespace Household.Api.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "9.0.0");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("Household.Api.Models.Auth.AuditEvent", b =>
                 {
@@ -247,13 +247,13 @@ namespace Household.Api.Migrations
                         .IsUnique()
                         .HasFilter("\"SeerrJellyfinMappingApproved\" = 1 AND \"JellyfinUserId\" IS NOT NULL");
 
-                    b.HasIndex("SeerrUserIdOverride")
-                        .IsUnique()
-                        .HasFilter("\"SeerrUserIdOverride\" IS NOT NULL");
-
                     b.HasIndex("SeerrResolvedUserId")
                         .IsUnique()
                         .HasFilter("\"SeerrResolvedUserId\" IS NOT NULL");
+
+                    b.HasIndex("SeerrUserIdOverride")
+                        .IsUnique()
+                        .HasFilter("\"SeerrUserIdOverride\" IS NOT NULL");
 
                     b.ToTable("UserPreferences");
                 });
@@ -723,6 +723,50 @@ namespace Household.Api.Migrations
                     b.HasIndex("Category");
 
                     b.ToTable("AppLauncherItems");
+                });
+
+            modelBuilder.Entity("Household.Api.Models.Integrations.DashboardReading", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WidgetType")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Failures")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("InputKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastAttemptAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastSuccessAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PayloadJson")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId", "WidgetType");
+
+                    b.ToTable("DashboardReadings");
                 });
 
             modelBuilder.Entity("Household.Api.Models.Integrations.DashboardWidget", b =>
@@ -1276,6 +1320,17 @@ namespace Household.Api.Migrations
                     b.Navigation("OwnerUser");
 
                     b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("Household.Api.Models.Integrations.DashboardReading", b =>
+                {
+                    b.HasOne("Household.Api.Models.Auth.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Household.Api.Models.Integrations.DashboardWidget", b =>

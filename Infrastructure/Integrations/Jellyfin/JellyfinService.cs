@@ -15,15 +15,20 @@ namespace Household.Api.Infrastructure.Integrations.Jellyfin;
 
 public sealed class JellyfinImageGrants
 {
-    private readonly ConcurrentDictionary<Guid, Grant> _grants = new();
+    private readonly ConcurrentDictionary<(Guid UserId, bool Home), Grant> _grants = new();
 
-    public void Set(Guid userId, IEnumerable<string> itemIds) =>
-        _grants[userId] = new Grant(itemIds.ToHashSet(StringComparer.Ordinal), DateTime.UtcNow.AddMinutes(30));
+    public void Set(Guid userId, bool home, string jellyfinUserId, Guid configuration, IEnumerable<string> itemIds) =>
+        _grants[(userId, home)] = new Grant(jellyfinUserId, configuration, itemIds.ToHashSet(StringComparer.Ordinal), DateTime.UtcNow.AddMinutes(30));
 
-    public bool Allows(Guid userId, string itemId) =>
-        _grants.TryGetValue(userId, out var grant) && grant.ExpiresAt > DateTime.UtcNow && grant.ItemIds.Contains(itemId);
+    public bool Allows(Guid userId, string jellyfinUserId, Guid configuration, string itemId)
+    {
+        bool Matches(Grant? entry) => entry is not null && entry.JellyfinUserId == jellyfinUserId
+            && entry.Configuration == configuration && entry.ExpiresAt > DateTime.UtcNow && entry.ItemIds.Contains(itemId);
+        return Matches(_grants.GetValueOrDefault((userId, true))) || Matches(_grants.GetValueOrDefault((userId, false)));
+    }
 
-    private sealed record Grant(HashSet<string> ItemIds, DateTime ExpiresAt);
+    private sealed record Grant(string JellyfinUserId, Guid Configuration, HashSet<string> ItemIds, DateTime ExpiresAt);
+
 }
 
 public sealed class JellyfinService : IJellyfinService
@@ -69,6 +74,8 @@ public sealed class JellyfinService : IJellyfinService
             Name = "Jellyfin",
         };
         if (_db.Entry(integration).State == EntityState.Detached) _db.Integrations.Add(integration);
+        if (integration.BaseUrl != internalUrl || integration.OpenUrl != publicUrl || !string.IsNullOrWhiteSpace(request.ApiKey))
+            integration.ConfigurationVersion = Guid.NewGuid();
         integration.BaseUrl = internalUrl;
         integration.OpenUrl = publicUrl;
         integration.Enabled = true;
@@ -95,30 +102,32 @@ public sealed class JellyfinService : IJellyfinService
         return response.StatusCode == HttpStatusCode.OK;
     }
 
-    public async Task<JellyfinDashboardDto> GetDashboardAsync(Guid userId, CancellationToken cancellationToken)
+    public Task<JellyfinDashboardDto> GetDashboardAsync(Guid userId, CancellationToken ct) => GetDashboardAsync(userId, false, ct);
+
+    public Task<JellyfinDashboardDto> GetHomeAsync(Guid userId, CancellationToken ct) => GetDashboardAsync(userId, true, ct);
+
+    private async Task<JellyfinDashboardDto> GetDashboardAsync(Guid userId, bool home, CancellationToken cancellationToken)
     {
-        var jellyfinUserId = await _db.UserPreferences.AsNoTracking()
-            .Where(preference => preference.UserId == userId)
-            .Select(preference => preference.JellyfinUserId)
-            .SingleOrDefaultAsync(cancellationToken);
+        var jellyfinUserId = await GetMappedUserAsync(userId, cancellationToken);
         if (string.IsNullOrWhiteSpace(jellyfinUserId))
             throw new IntegrationGatewayException(HttpStatusCode.Conflict, "Map a Jellyfin user to continue.", "jellyfin_user_not_mapped");
         var config = await GetConnectionAsync(cancellationToken)
             ?? throw new IntegrationGatewayException(HttpStatusCode.Conflict, "Configure Jellyfin to continue.", "jellyfin_not_configured");
 
+        var limit = home ? 12 : 24;
         var continueWatching = await GetItemsAsync(
             config,
-            $"/Users/{Uri.EscapeDataString(jellyfinUserId)}/Items/Resume?Limit=24&Recursive=true&Fields=PrimaryImageAspectRatio,Overview",
+            $"/Users/{Uri.EscapeDataString(jellyfinUserId)}/Items/Resume?Limit={limit}&Recursive=true&Fields=PrimaryImageAspectRatio,Overview",
             cancellationToken
         );
-        var nextUp = await GetItemsAsync(
+        var nextUp = home && continueWatching.Count > 0 ? [] : await GetItemsAsync(
             config,
-            $"/Shows/NextUp?UserId={Uri.EscapeDataString(jellyfinUserId)}&Limit=24&Fields=PrimaryImageAspectRatio,Overview",
+            $"/Shows/NextUp?UserId={Uri.EscapeDataString(jellyfinUserId)}&Limit={limit}&Fields=PrimaryImageAspectRatio,Overview",
             cancellationToken
         );
         var continueDtos = continueWatching.Select(item => ToDto(item, config.PublicUrl)).ToList();
         var nextDtos = nextUp.Select(item => ToDto(item, config.PublicUrl)).ToList();
-        _imageGrants.Set(userId, continueDtos.Concat(nextDtos).Select(item => item.Id));
+        _imageGrants.Set(userId, home, jellyfinUserId, config.Version, continueDtos.Concat(nextDtos).Select(item => item.Id));
         var fallback = continueDtos.Count == 0;
         return new JellyfinDashboardDto(
             continueDtos,
@@ -135,9 +144,10 @@ public sealed class JellyfinService : IJellyfinService
         CancellationToken cancellationToken
     )
     {
-        if (!_imageGrants.Allows(userId, itemId)) return null;
+        var jellyfinUserId = await GetMappedUserAsync(userId, cancellationToken);
+        if (jellyfinUserId is null) return null;
         var config = await GetConnectionAsync(cancellationToken);
-        if (config is null) return null;
+        if (config is null || !_imageGrants.Allows(userId, jellyfinUserId, config.Version, itemId)) return null;
         using var response = await SendAsync(config, $"/Items/{Uri.EscapeDataString(itemId)}/Images/Primary?maxWidth=500&quality=85", cancellationToken);
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxImageBytes) return null;
         var contentType = response.Content.Headers.ContentType?.MediaType;
@@ -154,6 +164,9 @@ public sealed class JellyfinService : IJellyfinService
         }
         return (destination.ToArray(), contentType!);
     }
+
+    private Task<string?> GetMappedUserAsync(Guid userId, CancellationToken ct) => _db.UserPreferences.AsNoTracking()
+        .Where(preference => preference.UserId == userId).Select(preference => preference.JellyfinUserId).SingleOrDefaultAsync(ct);
 
     private static bool IsAllowedImageContentType(string? contentType) => contentType is not null
         && contentType.Equals("image/jpeg", StringComparison.OrdinalIgnoreCase)
@@ -203,7 +216,8 @@ public sealed class JellyfinService : IJellyfinService
             || string.IsNullOrWhiteSpace(integration.OpenUrl) || secret is null) return null;
         try
         {
-            return new Connection(integration.BaseUrl.TrimEnd('/'), integration.OpenUrl.TrimEnd('/'), _protector.Unprotect(secret.ProtectedValue));
+            return new Connection(integration.BaseUrl.TrimEnd('/'), integration.OpenUrl.TrimEnd('/'),
+                _protector.Unprotect(secret.ProtectedValue), integration.ConfigurationVersion);
         }
         catch (CryptographicException) { return null; }
     }
@@ -272,7 +286,7 @@ public sealed class JellyfinService : IJellyfinService
         return uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped).TrimEnd('/');
     }
 
-    private sealed record Connection(string BaseUrl, string PublicUrl, string ApiKey);
+    private sealed record Connection(string BaseUrl, string PublicUrl, string ApiKey, Guid Version);
     private sealed class SourceItems { public List<SourceItem> Items { get; set; } = []; }
     private sealed class SourceItem
     {

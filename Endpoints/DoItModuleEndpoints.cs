@@ -1,5 +1,6 @@
 using System.Globalization;
 using Household.Api.Application.Interfaces;
+using Household.Api.Application.Services;
 using Household.Api.Helpers;
 
 namespace Household.Api.Endpoints;
@@ -45,6 +46,7 @@ public static class DoItModuleEndpoints
             HttpContext context,
             IDoItClient client,
             IUserSettingsService settings,
+            DashboardReadingsService readings,
             CancellationToken ct) =>
         {
             var userId = context.GetUserId();
@@ -54,12 +56,14 @@ public static class DoItModuleEndpoints
             var preferences = await settings.GetPreferencesAsync(userId.Value, ct);
             if (!TryResolveTimeZoneId(timeZoneId, preferences.TimeZoneId, out var resolvedTimeZoneId))
                 return Results.BadRequest(new { message = "invalid_time_zone" });
-            return Results.Ok(await client.CompleteOccurrenceAsync(
+            var occurrence = await client.CompleteOccurrenceAsync(
                 userId.Value,
                 occurrenceId,
                 requestedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 resolvedTimeZoneId,
-                ct));
+                ct);
+            await readings.PatchTodayAsync(userId.Value, occurrence, ct);
+            return Results.Ok(occurrence);
         }).RequireRateLimiting("mutation");
 
         group.MapPost("/occurrences/{occurrenceId:guid}/undo", async (
@@ -69,6 +73,7 @@ public static class DoItModuleEndpoints
             HttpContext context,
             IDoItClient client,
             IUserSettingsService settings,
+            DashboardReadingsService readings,
             CancellationToken ct) =>
         {
             var userId = context.GetUserId();
@@ -78,12 +83,14 @@ public static class DoItModuleEndpoints
             var preferences = await settings.GetPreferencesAsync(userId.Value, ct);
             if (!TryResolveTimeZoneId(timeZoneId, preferences.TimeZoneId, out var resolvedTimeZoneId))
                 return Results.BadRequest(new { message = "invalid_time_zone" });
-            return Results.Ok(await client.UndoOccurrenceAsync(
+            var occurrence = await client.UndoOccurrenceAsync(
                 userId.Value,
                 occurrenceId,
                 requestedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 resolvedTimeZoneId,
-                ct));
+                ct);
+            await readings.PatchTodayAsync(userId.Value, occurrence, ct);
+            return Results.Ok(occurrence);
         }).RequireRateLimiting("mutation");
 
         var calendarGroup = app.MapGroup("/modules/calendar").WithTags("Calendar").RequireAuthorization();

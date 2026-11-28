@@ -24,12 +24,13 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
         new("pokemon", "Pokemon", "medium", ["medium", "large"], false),
         new("jellyfin", "Jellyfin", "medium", ["medium", "large"], true),
         new("github-actions", "GitHub Actions", "medium", ["small", "medium", "large"], false),
+        new("tracking", "Seguimiento", "medium", ["small", "medium", "large"], true),
     ];
 
     public async Task<UserPreferencesDto> GetPreferencesAsync(Guid userId, CancellationToken cancellationToken)
     {
-        var preference = await GetOrCreatePreferenceAsync(userId, cancellationToken);
-        return ToDto(preference);
+        var preference = await db.UserPreferences.AsNoTracking().SingleOrDefaultAsync(item => item.UserId == userId, cancellationToken);
+        return ToDto(preference ?? new UserPreference { UserId = userId });
     }
 
     public async Task<UserPreferencesDto> UpdatePreferencesAsync(
@@ -101,7 +102,7 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
             .Where(widget => widget.UserId == userId)
             .OrderBy(widget => widget.Position)
             .ToListAsync(cancellationToken);
-        return widgets.Count == 0 ? await ResetLayoutAsync(userId, cancellationToken) : ToLayout(widgets);
+        return ToLayout(widgets);
     }
 
     public async Task<DashboardLayoutDto> UpdateLayoutAsync(
@@ -110,16 +111,23 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
         CancellationToken cancellationToken
     )
     {
-        if (request.SchemaVersion != CurrentSchemaVersion || request.Widgets.Count != Catalog.Count)
+        var widgets = request.Widgets;
+        if (widgets.Count == Catalog.Count - 1 && widgets.All(widget => widget.Type != "tracking"))
+        {
+            var tracking = await db.DashboardWidgets.AsNoTracking().SingleOrDefaultAsync(item => item.UserId == userId && item.WidgetType == "tracking", cancellationToken);
+            widgets = widgets.Append(new DashboardLayoutItemDto("tracking", widgets.Count, tracking?.Enabled ?? true,
+                tracking?.Size ?? "medium", tracking?.SettingsJson)).ToArray();
+        }
+        if (request.SchemaVersion != CurrentSchemaVersion || widgets.Count != Catalog.Count)
             throw new ArgumentException("Dashboard layout schema is invalid.");
         var catalog = Catalog.ToDictionary(item => item.Type, StringComparer.Ordinal);
-        if (request.Widgets.Select(item => item.Type).Distinct(StringComparer.Ordinal).Count() != Catalog.Count)
+        if (widgets.Select(item => item.Type).Distinct(StringComparer.Ordinal).Count() != Catalog.Count)
             throw new ArgumentException("Dashboard widgets must be unique and complete.");
-        if (request.Widgets.Select(item => item.Position).Distinct().Count() != Catalog.Count)
+        if (widgets.Select(item => item.Position).Distinct().Count() != Catalog.Count)
             throw new ArgumentException("Dashboard positions must be unique.");
-        if (request.Widgets.Any(item => item.Position < 0 || item.Position >= Catalog.Count))
+        if (widgets.Any(item => item.Position < 0 || item.Position >= Catalog.Count))
             throw new ArgumentException("Dashboard positions must form a zero-based sequence.");
-        foreach (var item in request.Widgets)
+        foreach (var item in widgets)
         {
             if (!catalog.TryGetValue(item.Type, out var definition) || !definition.AllowedSizes.Contains(item.Size))
                 throw new ArgumentException("Dashboard widget type or size is invalid.");
@@ -128,7 +136,7 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
 
         var existing = await db.DashboardWidgets.Where(widget => widget.UserId == userId).ToListAsync(cancellationToken);
         db.DashboardWidgets.RemoveRange(existing);
-        db.DashboardWidgets.AddRange(request.Widgets.Select(item => new DashboardWidget
+        db.DashboardWidgets.AddRange(widgets.Select(item => new DashboardWidget
         {
             UserId = userId,
             WidgetType = item.Type,
@@ -176,14 +184,14 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
             .OrderBy(widget => widget.Position)
             .ToListAsync(cancellationToken));
 
-    private static DashboardLayoutDto ToLayout(IReadOnlyList<DashboardWidget> widgets) =>
-        new(CurrentSchemaVersion, widgets.Select(widget => new DashboardLayoutItemDto(
-            widget.WidgetType,
-            widget.Position,
-            widget.Enabled,
-            widget.Size,
-            widget.SettingsJson
-        )).ToList());
+    private static DashboardLayoutDto ToLayout(IReadOnlyList<DashboardWidget> widgets)
+    {
+        var layout = widgets.Select(widget => new DashboardLayoutItemDto(widget.WidgetType, widget.Position,
+            widget.Enabled, widget.Size, widget.SettingsJson)).ToList();
+        foreach (var definition in Catalog.Where(definition => layout.All(widget => widget.Type != definition.Type)))
+            layout.Add(new DashboardLayoutItemDto(definition.Type, layout.Count, definition.DefaultVisible, definition.DefaultSize, null));
+        return new(CurrentSchemaVersion, layout);
+    }
 
     private static UserPreferencesDto ToDto(UserPreference preference) => new(
         preference.SchemaVersion,

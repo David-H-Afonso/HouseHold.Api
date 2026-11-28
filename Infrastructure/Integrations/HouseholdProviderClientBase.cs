@@ -82,7 +82,7 @@ public abstract class HouseholdProviderClientBase
             cancellationToken
         );
         if (access.Status != HouseholdProviderAccessStatus.Success || access.AccessToken is null || access.BaseUrl is null)
-            throw ToGatewayException(access.Status);
+            throw IntegrationGatewayException.FromProviderAccess(access.Status, _displayName);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, BuildRequestUri(access.BaseUrl, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access.AccessToken);
@@ -192,7 +192,7 @@ public abstract class HouseholdProviderClientBase
             cancellationToken
         );
         if (access.Status != HouseholdProviderAccessStatus.Success || access.AccessToken is null || access.BaseUrl is null)
-            throw ToGatewayException(access.Status);
+            throw IntegrationGatewayException.FromProviderAccess(access.Status, _displayName);
 
         using var request = new HttpRequestMessage(method, BuildRequestUri(access.BaseUrl, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access.AccessToken);
@@ -218,7 +218,7 @@ public abstract class HouseholdProviderClientBase
             || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested)
         )
         {
-            throw new IntegrationGatewayException(HttpStatusCode.BadGateway, $"{_displayName} is unavailable.");
+            throw new IntegrationGatewayException(HttpStatusCode.BadGateway, $"{_displayName} is unavailable.", "provider_unavailable");
         }
 
         using (response)
@@ -235,9 +235,9 @@ public abstract class HouseholdProviderClientBase
                     body: body
                 );
             if (response.StatusCode == HttpStatusCode.Forbidden)
-                throw new IntegrationGatewayException(HttpStatusCode.Forbidden, $"{_displayName} permission is missing.");
+                throw new IntegrationGatewayException(HttpStatusCode.Forbidden, $"{_displayName} permission is missing.", "permission_missing");
             if (response.StatusCode == HttpStatusCode.Unauthorized)
-                throw new IntegrationGatewayException(HttpStatusCode.Conflict, $"Reconnect {_displayName} to continue.");
+                throw new IntegrationGatewayException(HttpStatusCode.Conflict, $"Reconnect {_displayName} to continue.", "provider_reconnect_required");
             if (!response.IsSuccessStatusCode)
                 throw new IntegrationGatewayException(HttpStatusCode.BadGateway, $"{_displayName} request failed.");
 
@@ -330,13 +330,4 @@ public abstract class HouseholdProviderClientBase
         return combined.ToString();
     }
 
-    private IntegrationGatewayException ToGatewayException(HouseholdProviderAccessStatus status) =>
-        status switch
-        {
-            HouseholdProviderAccessStatus.MissingScope =>
-                new IntegrationGatewayException(HttpStatusCode.Forbidden, $"{_displayName} permission is missing."),
-            HouseholdProviderAccessStatus.ProviderUnavailable =>
-                new IntegrationGatewayException(HttpStatusCode.BadGateway, $"{_displayName} is unavailable."),
-            _ => new IntegrationGatewayException(HttpStatusCode.Conflict, $"Connect {_displayName} to continue."),
-        };
 }

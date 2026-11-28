@@ -11,13 +11,23 @@ public sealed class AppCatalogService(
     AppDbContext db,
     IContainerStatusService containerStatusService,
     IHttpClientFactory httpClientFactory,
-    ICasaOsUpdateService casaOsUpdateService) : IAppCatalogService
+    ICasaOsUpdateService casaOsUpdateService,
+    HouseholdProviderRegistry providerRegistry) : IAppCatalogService
 {
     private static readonly SemaphoreSlim OperationalCallGate = new(4, 4);
 
-    public async Task<IReadOnlyList<AppLauncherItemDto>> GetAppsAsync(
+    public Task<IReadOnlyList<AppLauncherItemDto>> GetAppsAsync(
         Guid userId,
         bool isAdmin,
+        CancellationToken cancellationToken) => GetAppsAsync(userId, isAdmin, true, cancellationToken);
+
+    public Task<IReadOnlyList<AppLauncherItemDto>> GetDashboardAppsAsync(Guid userId, CancellationToken cancellationToken) =>
+        GetAppsAsync(userId, false, false, cancellationToken);
+
+    private async Task<IReadOnlyList<AppLauncherItemDto>> GetAppsAsync(
+        Guid userId,
+        bool isAdmin,
+        bool includeOperations,
         CancellationToken cancellationToken)
     {
         var items = await db.AppLauncherItems.AsNoTracking()
@@ -42,12 +52,18 @@ public sealed class AppCatalogService(
                 connection => NormalizeProviderAppId(connection.Provider),
                 StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First().Status.ToString(), StringComparer.OrdinalIgnoreCase);
-        var containerStatuses = (await containerStatusService.GetAllAppStatusesAsync(cancellationToken))
+        foreach (var provider in providerRegistry.GetAll())
+        {
+            var id = NormalizeProviderAppId(provider.Id);
+            if (!provider.Configured) providerStatuses[id] = "not_configured";
+            else providerStatuses.TryAdd(id, "disconnected");
+        }
+        var containerStatuses = (includeOperations ? await containerStatusService.GetAllAppStatusesAsync(cancellationToken) : [])
             .GroupBy(item => item.AppId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First().Containers, StringComparer.OrdinalIgnoreCase);
-        var casaOsCapabilities = await RunBoundedOperationalCallAsync(
-            () => casaOsUpdateService.GetAppCapabilitiesAsync(cancellationToken),
-            cancellationToken);
+        var casaOsCapabilities = includeOperations
+            ? await RunBoundedOperationalCallAsync(() => casaOsUpdateService.GetAppCapabilitiesAsync(cancellationToken), cancellationToken)
+            : new CasaOsAppCapabilities(false, new Dictionary<string, bool?>());
 
         var tasks = items.Select(async item =>
         {
@@ -56,12 +72,12 @@ public sealed class AppCatalogService(
             containers ??= [];
             providerStatuses.TryGetValue(item.AppId, out var connectionStatus);
             casaOsCapabilities.UpdateAvailability.TryGetValue(item.AppId, out var updateAvailable);
-            var monitoringEnabled = policy is not null;
+            var monitoringEnabled = policy is not null || item.InternalUrl is not null;
             var frontStatus = monitoringEnabled
                 ? await CheckHealthAsync(item.InternalUrl, cancellationToken)
                 : "not_monitored";
             var apiStatus = monitoringEnabled
-                ? await CheckHealthAsync(policy!.HealthCheckUrl, cancellationToken)
+                ? await CheckHealthAsync(policy?.HealthCheckUrl, cancellationToken)
                 : "not_monitored";
             var containerStatus = ResolveContainerStatus(containers);
             var canUpdate = isAdmin
@@ -119,7 +135,11 @@ public sealed class AppCatalogService(
                 NormalizeProviderAppId(connection.Provider),
                 item.AppId,
                 StringComparison.OrdinalIgnoreCase))
-            ?.Status.ToString() ?? "not_applicable";
+            ?.Status.ToString();
+        var provider = providerRegistry.GetAll().FirstOrDefault(candidate => string.Equals(
+            NormalizeProviderAppId(candidate.Id), item.AppId, StringComparison.OrdinalIgnoreCase));
+        connectionStatus = provider is { Configured: false } ? "not_configured"
+            : connectionStatus ?? (provider is null ? "not_applicable" : "disconnected");
         var containers = policy is null
             ? []
             : await containerStatusService.GetAppContainersAsync(item.AppId, cancellationToken);
@@ -127,12 +147,12 @@ public sealed class AppCatalogService(
             () => casaOsUpdateService.GetAppCapabilitiesAsync(cancellationToken),
             cancellationToken);
         capabilities.UpdateAvailability.TryGetValue(item.AppId, out var updateAvailable);
-        var monitoringEnabled = policy is not null;
+        var monitoringEnabled = policy is not null || item.InternalUrl is not null;
         var frontStatus = monitoringEnabled
             ? await CheckHealthAsync(item.InternalUrl, cancellationToken)
             : "not_monitored";
         var apiStatus = monitoringEnabled
-            ? await CheckHealthAsync(policy!.HealthCheckUrl, cancellationToken)
+            ? await CheckHealthAsync(policy?.HealthCheckUrl, cancellationToken)
             : "not_monitored";
         var containerStatus = ResolveContainerStatus(containers);
         var canUpdate = isAdmin
@@ -278,7 +298,7 @@ public sealed class AppCatalogService(
         item.OpenUrl,
         item.Favorite,
         item.Enabled,
-        policy is not null,
+        policy is not null || item.InternalUrl is not null,
          policy?.AdminActionsEnabled == true && CasaOsUpdatePolicy.IsAllowedAppId(item.AppId),
          policy?.AdminActionsEnabled == true && CasaOsUpdatePolicy.IsAllowedAppId(item.AppId),
          item.UpdatedAt);
@@ -330,8 +350,9 @@ public sealed class AppCatalogService(
         string apiStatus)
     {
         if (!monitoringEnabled) return IntegrationHealthStatus.Unknown;
-        if (frontStatus == "offline" || apiStatus == "offline") return IntegrationHealthStatus.Offline;
         if (frontStatus == "degraded" || apiStatus == "degraded") return IntegrationHealthStatus.Degraded;
+        if (frontStatus == "offline" || apiStatus == "offline")
+            return frontStatus == "healthy" || apiStatus == "healthy" ? IntegrationHealthStatus.Degraded : IntegrationHealthStatus.Offline;
         if (frontStatus == "healthy" || apiStatus == "healthy")
             return IntegrationHealthStatus.Healthy;
         return IntegrationHealthStatus.Unknown;

@@ -47,6 +47,7 @@ public static class HouseholdConnectionEndpoints
                         HouseholdAuthorizeResultKind.NotConfigured => Results.Conflict(
                             new { message = "provider_not_configured" }
                         ),
+                        HouseholdAuthorizeResultKind.HostedOnly => Results.Conflict(new { code = "provider_link_hosted" }),
                         _ => Results.NotFound(),
                     };
                 }
