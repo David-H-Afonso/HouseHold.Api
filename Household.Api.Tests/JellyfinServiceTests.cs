@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
+using Household.Api.Application.Exceptions;
 using Household.Api.DTOs;
 using Household.Api.Infrastructure.Integrations.Jellyfin;
 using Household.Api.Models.Auth;
@@ -9,6 +11,8 @@ namespace Household.Api.Tests;
 
 public sealed class JellyfinServiceTests
 {
+    private const string ApiKey = "test,server+key";
+
     [Fact]
     public async Task EmptyContinueWatching_FallsBackToAllNextUpWithoutExposingApiKey()
     {
@@ -24,24 +28,51 @@ public sealed class JellyfinServiceTests
             new JellyfinImageGrants()
         );
 
-        var config = await service.UpdateConfigAsync(
-            new UpdateJellyfinConfigRequest("https://jelly.internal", "https://jelly.example", "server-secret-key"),
-            CancellationToken.None
-        );
+        var config = await ConfigureAsync(service);
         var dashboard = await service.GetDashboardAsync(user.Id, CancellationToken.None);
 
         Assert.True(config.HasApiKey);
-        Assert.DoesNotContain("server-secret-key", fixture.Db.IntegrationSecrets.Single().ProtectedValue);
+        Assert.DoesNotContain(ApiKey, fixture.Db.IntegrationSecrets.Single().ProtectedValue);
         Assert.True(dashboard.UsedNextUpFallback);
         Assert.Equal("https://jelly.example", dashboard.OpenUrl);
         Assert.Equal(4, dashboard.DashboardItems.Count);
         Assert.All(dashboard.DashboardItems, item =>
         {
             Assert.StartsWith("/api/v1/jellyfin/images/", item.ImageUrl);
-            Assert.DoesNotContain("server-secret-key", item.ImageUrl);
+            Assert.DoesNotContain(ApiKey, item.ImageUrl);
             Assert.Contains($"details?id={item.Id}", item.OpenUrl);
         });
-        Assert.All(handler.ApiKeys, key => Assert.Equal("server-secret-key", key));
+        Assert.DoesNotContain(ApiKey, dashboard.OpenUrl);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    public async Task ResumeUsesTheLegacyRouteOnlyWhenTheCurrentRouteReturnsNotFound(HttpStatusCode status, bool expectFallback)
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        var user = await fixture.AddUserAsync("viewer@example.test");
+        fixture.Db.UserPreferences.Add(new UserPreference { UserId = user.Id, JellyfinUserId = "jelly-user" });
+        await fixture.Db.SaveChangesAsync();
+        var handler = new JellyfinHandler(status);
+        var service = CreateService(fixture, handler, new JellyfinImageGrants());
+        await ConfigureAsync(service);
+
+        if (!expectFallback)
+        {
+            var failure = await Assert.ThrowsAsync<IntegrationGatewayException>(() => service.GetHomeAsync(user.Id, CancellationToken.None));
+            Assert.Equal("jellyfin_unavailable", failure.Code);
+            Assert.StartsWith("/UserItems/Resume?UserId=jelly-user&Limit=12", Assert.Single(handler.Paths));
+            return;
+        }
+
+        var dashboard = await service.GetHomeAsync(user.Id, CancellationToken.None);
+
+        Assert.True(dashboard.UsedNextUpFallback);
+        Assert.Collection(handler.Paths,
+            path => Assert.StartsWith("/UserItems/Resume?UserId=jelly-user&Limit=12", path),
+            path => Assert.StartsWith("/Users/jelly-user/Items/Resume?Limit=12", path),
+            path => Assert.StartsWith("/Shows/NextUp?UserId=jelly-user&Limit=12", path));
     }
 
     [Fact]
@@ -62,11 +93,11 @@ public sealed class JellyfinServiceTests
         await service.GetDashboardAsync(userA.Id, CancellationToken.None);
         await service.GetDashboardAsync(userB.Id, CancellationToken.None);
 
-        Assert.Contains(handler.Paths, path => path.Contains("/Users/jelly-a/Items/Resume", StringComparison.Ordinal));
-        Assert.Contains(handler.Paths, path => path.Contains("UserId=jelly-a", StringComparison.Ordinal));
-        Assert.Contains(handler.Paths, path => path.Contains("/Users/jelly-b/Items/Resume", StringComparison.Ordinal));
-        Assert.Contains(handler.Paths, path => path.Contains("UserId=jelly-b", StringComparison.Ordinal));
-        Assert.DoesNotContain(handler.Paths, path => path.Contains("/Users/jelly-a/Items/Resume", StringComparison.Ordinal) && path.Contains("jelly-b", StringComparison.Ordinal));
+        Assert.Collection(handler.Paths,
+            path => Assert.StartsWith("/UserItems/Resume?UserId=jelly-a&Limit=24", path),
+            path => Assert.StartsWith("/Shows/NextUp?UserId=jelly-a&Limit=24", path),
+            path => Assert.StartsWith("/UserItems/Resume?UserId=jelly-b&Limit=24", path),
+            path => Assert.StartsWith("/Shows/NextUp?UserId=jelly-b&Limit=24", path));
     }
 
     [Fact]
@@ -97,20 +128,27 @@ public sealed class JellyfinServiceTests
     ) => new(fixture.Db, new HttpClient(handler), new EphemeralDataProtectionProvider(), grants);
 
     private static Task<JellyfinConfigDto> ConfigureAsync(JellyfinService service) => service.UpdateConfigAsync(
-        new UpdateJellyfinConfigRequest("https://jelly.internal", "https://jelly.example", "server-secret-key"),
+        new UpdateJellyfinConfigRequest("https://jelly.internal", "https://jelly.example", ApiKey),
         CancellationToken.None
     );
 
-    private sealed class JellyfinHandler : HttpMessageHandler
+    private sealed class JellyfinHandler(HttpStatusCode resumeStatus = HttpStatusCode.OK) : HttpMessageHandler
     {
-        public List<string?> ApiKeys { get; } = [];
         public List<string> Paths { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            ApiKeys.Add(request.Headers.TryGetValues("X-Emby-Token", out var values) ? values.Single() : null);
-            Paths.Add(request.RequestUri?.PathAndQuery ?? string.Empty);
-            var json = request.RequestUri?.AbsolutePath.EndsWith("/Resume", StringComparison.Ordinal) == true
+            var uri = Assert.IsType<Uri>(request.RequestUri);
+            var authorization = Assert.IsType<AuthenticationHeaderValue>(request.Headers.Authorization);
+            Assert.Equal("MediaBrowser", authorization.Scheme);
+            Assert.Equal("Token=\"test%2Cserver%2Bkey\"", authorization.Parameter);
+            Assert.False(request.Headers.Contains("X-Emby-Token"));
+            Assert.DoesNotContain("ApiKey", uri.Query, StringComparison.OrdinalIgnoreCase);
+            Paths.Add(uri.PathAndQuery);
+            if (uri.AbsolutePath == "/UserItems/Resume" && resumeStatus != HttpStatusCode.OK)
+                return Task.FromResult(new HttpResponseMessage(resumeStatus));
+
+            var json = uri.AbsolutePath.EndsWith("/Resume", StringComparison.Ordinal)
                 ? "{\"Items\":[]}"
                 : """{"Items":[{"Id":"one","Name":"One"},{"Id":"two","Name":"Two"},{"Id":"three","Name":"Three"},{"Id":"four","Name":"Four"}]}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

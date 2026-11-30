@@ -115,14 +115,17 @@ public sealed class JellyfinService : IJellyfinService
             ?? throw new IntegrationGatewayException(HttpStatusCode.Conflict, "Configure Jellyfin to continue.", "jellyfin_not_configured");
 
         var limit = home ? 12 : 24;
+        var escapedUserId = Uri.EscapeDataString(jellyfinUserId);
+        var itemOptions = $"Limit={limit}&Fields=PrimaryImageAspectRatio,Overview";
         var continueWatching = await GetItemsAsync(
             config,
-            $"/Users/{Uri.EscapeDataString(jellyfinUserId)}/Items/Resume?Limit={limit}&Recursive=true&Fields=PrimaryImageAspectRatio,Overview",
-            cancellationToken
+            $"/UserItems/Resume?UserId={escapedUserId}&{itemOptions}",
+            cancellationToken,
+            legacyPath: $"/Users/{escapedUserId}/Items/Resume?{itemOptions}&Recursive=true"
         );
         var nextUp = home && continueWatching.Count > 0 ? [] : await GetItemsAsync(
             config,
-            $"/Shows/NextUp?UserId={Uri.EscapeDataString(jellyfinUserId)}&Limit={limit}&Fields=PrimaryImageAspectRatio,Overview",
+            $"/Shows/NextUp?UserId={escapedUserId}&{itemOptions}",
             cancellationToken
         );
         var continueDtos = continueWatching.Select(item => ToDto(item, config.PublicUrl)).ToList();
@@ -177,10 +180,25 @@ public sealed class JellyfinService : IJellyfinService
     private async Task<List<SourceItem>> GetItemsAsync(
         Connection config,
         string path,
+        CancellationToken cancellationToken,
+        string? legacyPath = null
+    )
+    {
+        using (var response = await SendAsync(config, path, cancellationToken))
+        {
+            if (response.StatusCode != HttpStatusCode.NotFound || legacyPath is null)
+                return await ReadItemsAsync(response, cancellationToken);
+        }
+
+        using var legacyResponse = await SendAsync(config, legacyPath, cancellationToken);
+        return await ReadItemsAsync(legacyResponse, cancellationToken);
+    }
+
+    private static async Task<List<SourceItem>> ReadItemsAsync(
+        HttpResponseMessage response,
         CancellationToken cancellationToken
     )
     {
-        using var response = await SendAsync(config, path, cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new IntegrationGatewayException(HttpStatusCode.BadGateway, "Jellyfin is unavailable.", "jellyfin_unavailable");
         await response.Content.LoadIntoBufferAsync(MaxJsonBytes, cancellationToken);
@@ -199,7 +217,7 @@ public sealed class JellyfinService : IJellyfinService
     private async Task<HttpResponseMessage> SendAsync(Connection config, string path, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{config.BaseUrl}{path}");
-        request.Headers.Add("X-Emby-Token", config.ApiKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue("MediaBrowser", $"Token=\"{Uri.EscapeDataString(config.ApiKey)}\"");
         request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Household", "1.0"));
         try { return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
