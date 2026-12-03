@@ -64,6 +64,10 @@ with authenticated requests. Swagger documents the request and response schemas.
 | Seguimiento and Watchboard import | `/modules/tracking/dashboard`, `/modules/tracking/restore/inspect`, `/modules/tracking/restore/apply` |
 | Komga connection and server address | `GET /modules/tracking/komga/connection`, `PUT /modules/tracking/komga/server` (admin) |
 
+`POST /modules/tracking/refresh` accepts `{"scope":"prices","force":true,"background":true}`
+for a manual price check. A queued check returns `202 Accepted` and continues after
+the browser disconnects. Read `/modules/tracking/dashboard` for the resulting readings.
+
 - `.env.example` lists the optional provider origins and integration settings.
   Process environment variables take precedence over values in the local `.env`.
 - A provider must allow the exact callback URI

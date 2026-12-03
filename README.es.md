@@ -64,6 +64,11 @@ en las llamadas autenticadas. Swagger describe los esquemas de entrada y salida.
 | Seguimiento e importación de Watchboard | `/modules/tracking/dashboard`, `/modules/tracking/restore/inspect`, `/modules/tracking/restore/apply` |
 | Conexión y dirección de Komga | `GET /modules/tracking/komga/connection`, `PUT /modules/tracking/komga/server` (administrador) |
 
+`POST /modules/tracking/refresh` admite `{"scope":"prices","force":true,"background":true}`
+para una comprobación manual de precios. Si se pone en cola, responde `202 Accepted`
+y termina aunque se cierre el navegador. Consulta las lecturas resultantes en
+`/modules/tracking/dashboard`.
+
 - `.env.example` enumera los orígenes y ajustes de las integraciones opcionales.
   Las variables del proceso tienen prioridad frente al `.env` local.
 - Cada proveedor debe admitir la URI de retorno exacta
