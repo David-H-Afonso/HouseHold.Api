@@ -13,6 +13,8 @@ namespace Watchboard.Api.Endpoints;
 
 public static class WatchboardEndpoints
 {
+    private const string RefreshBusy = "Ya hay una comprobación de fuentes en curso. Puedes seguir añadiendo o eliminando seguimientos.";
+
     public static void MapWatchboard(this RouteGroupBuilder api)
     {
         api.MapGet("/dashboard", async (ClaimsPrincipal user, DashboardReader reader, CancellationToken token) => Results.Ok(await reader.ReadAsync(user.UserId(), token)));
@@ -28,8 +30,13 @@ public static class WatchboardEndpoints
                 if (value is null) return Problem("Las opciones de comprobación no pueden ser null.");
             }
             if (value.Scope is not ("all" or "prices" or "versions")) return Problem("El ámbito debe ser all, prices o versions.");
+            if (value.Background)
+                return coordinator.TryQueueManualRefresh(user.UserId(), value.Force, value.Scope)
+                    ? Results.Accepted(value: new { queued = true })
+                    : Problem(RefreshBusy, 409);
+
             var result = await coordinator.RefreshAsync(token, user.UserId(), force: value.Force, scope: value.Scope);
-            return result.Busy ? Problem("Ya hay una comprobación de fuentes en curso. Puedes seguir añadiendo o eliminando seguimientos.", 409) : Results.Ok(result);
+            return result.Busy ? Problem(RefreshBusy, 409) : Results.Ok(result);
         }).RequireRateLimiting("writes");
         api.MapPost("/software/detect", async (ClaimsPrincipal user, RefreshCoordinator coordinator, IOptions<WatchboardOptions> options, CancellationToken token) =>
         {

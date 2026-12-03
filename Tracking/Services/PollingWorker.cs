@@ -7,7 +7,10 @@ namespace Watchboard.Api.Services;
 public sealed class PollingWorker(RefreshCoordinator refresh, IServiceScopeFactory scopes, IOptions<WatchboardOptions> options,
     TimeProvider clock, ILogger<PollingWorker> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(
+        refresh.ProcessManualRefreshesAsync(stoppingToken), PollAsync(stoppingToken));
+
+    private async Task PollAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.EnablePolling) return;
         // Runs only inside this process. No scheduled tasks, OS services, or external workers.

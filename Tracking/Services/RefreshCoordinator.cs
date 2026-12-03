@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Watchboard.Api.Contracts;
@@ -28,13 +29,40 @@ public sealed class RefreshCoordinator(IServiceScopeFactory scopes, OperationGat
 {
     // This gate prevents overlapping source work; it is deliberately NOT the mutation gate.
     private readonly SemaphoreSlim refreshGate = new(1, 1);
+    private readonly Channel<ManualRefresh> manualRefreshes = Channel.CreateBounded<ManualRefresh>(
+        new BoundedChannelOptions(1) { SingleReader = true });
+    private int manualRefreshPending;
+
+    internal bool TryQueueManualRefresh(Guid ownerId, bool force, string scope)
+    {
+        // Keep one manual check pending or running; repeated clicks must not queue another batch.
+        if (Interlocked.CompareExchange(ref manualRefreshPending, 1, 0) != 0) return false;
+        if (manualRefreshes.Writer.TryWrite(new(ownerId, force, scope))) return true;
+        Volatile.Write(ref manualRefreshPending, 0);
+        return false;
+    }
+
+    internal async Task ProcessManualRefreshesAsync(CancellationToken stoppingToken)
+    {
+        await foreach (var request in manualRefreshes.Reader.ReadAllAsync(stoppingToken))
+        {
+            try
+            {
+                await RefreshAsync(stoppingToken, request.OwnerId, force: request.Force, scope: request.Scope, waitForGate: true);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception exception) { logger.LogError(exception, "Manual source check failed"); }
+            finally { Volatile.Write(ref manualRefreshPending, 0); }
+        }
+    }
 
     public async Task<RefreshResult> RefreshAsync(CancellationToken token, Guid? ownerId = null, bool automatic = false,
-        bool force = false, string scope = "all")
+        bool force = false, string scope = "all", bool waitForGate = false)
     {
         if (!automatic && ownerId is null) throw new InvalidOperationException("Manual refresh requires an owner.");
         if (scope is not ("all" or "prices" or "versions")) throw new ArgumentException("Unknown refresh scope.", nameof(scope));
-        if (!await refreshGate.WaitAsync(0, token)) return new(0, 0, true, clock.GetUtcNow());
+        if (waitForGate) await refreshGate.WaitAsync(token);
+        else if (!await refreshGate.WaitAsync(0, token)) return new(0, 0, true, clock.GetUtcNow());
         try
         {
             List<SoftwareWatch> software;
@@ -220,4 +248,6 @@ public sealed class RefreshCoordinator(IServiceScopeFactory scopes, OperationGat
     private static Task<bool> OwnerEnabled(WatchboardDbContext db, Guid ownerId, CancellationToken token) =>
         db.Users.AnyAsync(x => x.Id == ownerId && x.Enabled && x.Id != DefaultAccount.AdminId, token);
     private static bool Due(DateTimeOffset? attempt, DateTimeOffset now, int minutes) => attempt is null || now - attempt.Value >= TimeSpan.FromMinutes(minutes);
+
+    private sealed record ManualRefresh(Guid OwnerId, bool Force, string Scope);
 }

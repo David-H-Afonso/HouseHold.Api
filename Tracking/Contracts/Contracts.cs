@@ -51,7 +51,7 @@ public sealed record PriceResult(int PriceCents, string Currency, string Merchan
     int? BasePriceCents = null, int? FeeCents = null, string FeeBasis = "unknown",
     string? ActivationPlatform = null, string DeliveryType = "unknown", string? LanguageRestriction = null);
 public sealed record RefreshResult(int Checked, int Succeeded, bool Busy, DateTimeOffset FinishedAt);
-public sealed record RefreshRequest(bool Force = false, string Scope = "all");
+public sealed record RefreshRequest(bool Force = false, string Scope = "all", bool Background = false);
 public sealed record SalePeriod(DateTimeOffset FirstObservedAt, DateTimeOffset LastObservedAt, DateTimeOffset? EndedObservedAt,
     int LowestPriceCents, int? DiscountPercent);
 
