@@ -187,6 +187,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
                 redirectUri = attempt.RedirectUri,
                 code,
                 codeVerifier = verifier,
+                persistentRefreshGrant = true,
             },
             cancellationToken
         );
@@ -512,7 +513,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             try
             {
                 response = await SendTokenRequestAsync(provider,
-                    new { grantType = "refresh_token", clientId = _providers.ClientId, refreshToken }, refreshBudget.Token);
+                    new { grantType = "refresh_token", clientId = _providers.ClientId, refreshToken, persistentRefreshGrant = true }, refreshBudget.Token);
             }
             catch (OperationCanceledException) when (refreshBudget.IsCancellationRequested)
             {
@@ -521,11 +522,12 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             if (!response.IsSuccess || response.Value is null)
             {
                 var invalidClient = response.Error == "invalid_client";
-                var expired = response.Error == "invalid_grant" || response.StatusCode == HttpStatusCode.Unauthorized && !invalidClient;
+                var invalidGrant = response.Error is "invalid_grant" or "refresh_token_reuse"
+                    || response.StatusCode == HttpStatusCode.Unauthorized && !invalidClient;
                 await SetFailureAsync(
                     connection,
-                    expired ? HouseholdConnectionStatus.Expired : HouseholdConnectionStatus.Error,
-                    expired ? "refresh_token_expired" : invalidClient ? "provider_not_configured" : "provider_unavailable",
+                    invalidGrant ? HouseholdConnectionStatus.Expired : HouseholdConnectionStatus.Error,
+                    invalidGrant ? "provider_grant_invalid" : invalidClient ? "provider_not_configured" : "provider_unavailable",
                     CancellationToken.None
                 );
                 return null;
@@ -637,7 +639,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             foreach (var key in new[] { "error", "code", "message" })
             {
                 if (json.RootElement.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String
-                    && field.GetString() is "invalid_grant" or "invalid_client") return field.GetString();
+                    && field.GetString() is "invalid_grant" or "invalid_client" or "refresh_token_reuse") return field.GetString();
             }
         }
         catch (JsonException) { }
@@ -684,6 +686,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             response.RefreshToken,
             response.ExpiresIn,
             response.RefreshExpiresIn,
+            response.PersistentRefreshGrant,
             response.ConnectionId.Trim(),
             response.Account.Id.Trim(),
             response.Account.DisplayName.Trim(),
@@ -721,7 +724,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         connection.ProtectedAccessToken = _tokenProtector.Protect(token.AccessToken);
         connection.AccessTokenExpiresAt = now.AddSeconds(token.ExpiresIn);
         connection.ProtectedRefreshToken = _tokenProtector.Protect(token.RefreshToken);
-        connection.RefreshTokenExpiresAt = now.AddSeconds(token.RefreshExpiresIn);
+        connection.RefreshTokenExpiresAt = token.PersistentRefreshGrant ? DateTime.MaxValue : now.AddSeconds(token.RefreshExpiresIn);
         connection.SourceConnectionId = token.ConnectionId;
         connection.AccountId = token.AccountId;
         connection.AccountDisplayName = token.AccountDisplayName;
@@ -775,7 +778,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             connection.ConnectedAt,
             connection.LastValidatedAt,
             connection.LastError,
-            provider.HostedSettingsUrl
+            provider.HostedSettingsUrl,
+            connection.RefreshTokenExpiresAt == DateTime.MaxValue && connection.Status is not (HouseholdConnectionStatus.Expired or HouseholdConnectionStatus.Disconnected)
         );
 
     private static HouseholdConnectionDto ToDisconnectedDto(HouseholdProviderDefinition provider) =>
@@ -816,6 +820,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         public int ExpiresIn { get; set; }
         public string? RefreshToken { get; set; }
         public int RefreshExpiresIn { get; set; }
+        public bool PersistentRefreshGrant { get; set; }
         public string? Scope { get; set; }
         public string? ConnectionId { get; set; }
         public ProviderAccount? Account { get; set; }
@@ -842,6 +847,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         string RefreshToken,
         int ExpiresIn,
         int RefreshExpiresIn,
+        bool PersistentRefreshGrant,
         string ConnectionId,
         string AccountId,
         string AccountDisplayName,

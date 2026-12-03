@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Household.Api.Tracking;
 using Watchboard.Api.Contracts;
 using Watchboard.Api.Services;
 using static Watchboard.Api.Endpoints.EndpointSupport;
@@ -10,6 +11,15 @@ internal static class KomgaEndpoints
     public static void MapKomga(this RouteGroupBuilder group)
     {
         var api = group.MapGroup("/komga").RequireRateLimiting("manga-sources");
+
+        api.MapGet("/connection", (ClaimsPrincipal user, KomgaLibrary library, CancellationToken token) =>
+            Run(async () => Results.Ok(await library.ConnectionAsync(user.UserId(), token))));
+
+        api.MapPut("/server", (ConfigureKomgaServer value, KomgaServerSettings settings, CancellationToken token) => Run(async () =>
+        {
+            await settings.SaveAsync(value.Origin, token);
+            return Results.NoContent();
+        })).RequireAuthorization(policy => policy.RequireRole("Admin"));
 
         api.MapPut("/connection", (ConnectKomga value, ClaimsPrincipal user, KomgaLibrary library, CancellationToken token) => Run(async () =>
         {

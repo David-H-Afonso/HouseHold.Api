@@ -1,4 +1,5 @@
 using System.Globalization;
+using Household.Api.Tracking;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Watchboard.Api.Contracts;
@@ -7,7 +8,7 @@ using Watchboard.Api.Models;
 
 namespace Watchboard.Api.Services;
 
-public sealed class DashboardReader(WatchboardDbContext db, TimeProvider clock, IOptions<WatchboardOptions> options)
+public sealed class DashboardReader(WatchboardDbContext db, TimeProvider clock, IOptions<WatchboardOptions> options, KomgaServerSettings komgaSettings)
 {
     public async Task<DashboardDto> ReadAsync(Guid ownerId, CancellationToken token, bool includeHistory = true)
     {
@@ -21,8 +22,9 @@ public sealed class DashboardReader(WatchboardDbContext db, TimeProvider clock, 
         var watches = await db.Games.AsNoTracking().Where(x => x.OwnerId == ownerId).OrderBy(x => x.CreatedAt).ThenBy(x => x.Name).ToListAsync(token);
         var manga = await db.Manga.AsNoTracking().Where(x => x.OwnerId == ownerId).OrderByDescending(x => x.HasNewChapter)
             .ThenBy(x => x.Title).ThenBy(x => x.Provider).ToListAsync(token);
-        var komgaOrigin = KomgaClient.ParseOrigin(config.KomgaOrigin)?.GetLeftPart(UriPartial.Authority);
-        var komga = komgaOrigin is null ? null : new KomgaConnectionDto(komgaOrigin, KomgaLibrary.IsConnected(user, komgaOrigin));
+        var server = await komgaSettings.ReadAsync(token);
+        var komgaOrigin = server.Origin?.GetLeftPart(UriPartial.Authority);
+        var komga = komgaOrigin is null ? null : new KomgaConnectionDto(komgaOrigin, KomgaLibrary.IsConnected(user, komgaOrigin), server.ManagedByEnvironment);
         var komgaIds = manga.Select(watch => watch.KomgaSeriesId).OfType<string>().Distinct().ToArray();
         var komgaById = komga?.Connected == true && komgaIds.Length > 0 ? await db.KomgaReadings.AsNoTracking()
             .Where(item => item.OwnerId == ownerId && komgaIds.Contains(item.SeriesId)).ToDictionaryAsync(item => item.SeriesId, token) : [];

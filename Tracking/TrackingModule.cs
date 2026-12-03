@@ -40,6 +40,7 @@ public static class TrackingModule
         builder.Services.AddSingleton<MangaSources>();
         builder.Services.AddSingleton<RefreshCoordinator>();
         builder.Services.AddSingleton<KomgaClient>();
+        builder.Services.AddScoped<KomgaServerSettings>();
         builder.Services.AddSingleton<SteamSaleEnrichment>();
         builder.Services.AddScoped<TrackingProfiles>();
         builder.Services.AddScoped<TrackingImport>();

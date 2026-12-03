@@ -36,9 +36,11 @@ appsettings.Local.json
 *.p12
 /keys/
 compose-backups/
+/backups/
 
 # Local evidence and tooling
 .tmp/
+*.trx
 .playwright-mcp/
 BEFORE_READY.md
 SECURITY_REVIEW.md

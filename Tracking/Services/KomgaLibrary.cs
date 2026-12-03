@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Household.Api.Tracking;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -8,7 +9,7 @@ using Watchboard.Api.Models;
 
 namespace Watchboard.Api.Services;
 
-internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, IDataProtectionProvider protection,
+internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, KomgaServerSettings settings, IDataProtectionProvider protection,
     OperationGate gate, TimeProvider clock, IOptions<WatchboardOptions> options)
 {
     public static bool IsConnected(AppUser user, string origin) => user.KomgaProtectedKey is not null && user.KomgaOrigin == origin;
@@ -16,13 +17,23 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
     public static IDataProtector KeyProtector(IDataProtectionProvider provider, Guid ownerId, string origin) =>
         provider.CreateProtector("Watchboard.Komga.v1", ownerId.ToString("D"), origin);
 
+    public async Task<KomgaConnectionDto> ConnectionAsync(Guid ownerId, CancellationToken token)
+    {
+        var server = await settings.ReadAsync(token);
+        var user = await GetUserAsync(ownerId, token);
+        var origin = server.Origin?.GetLeftPart(UriPartial.Authority);
+        return new(origin, origin is not null && IsConnected(user, origin), server.ManagedByEnvironment);
+    }
+
     public async Task ConnectAsync(Guid ownerId, string? key, CancellationToken token)
     {
-        var origin = GetOrigin();
+        var endpoint = await RequireOriginAsync(token);
+        var origin = endpoint.GetLeftPart(UriPartial.Authority);
         key = key?.Trim();
         if (!KomgaClient.ValidKey(key)) throw new KomgaException("Introduce una clave API válida de Komga.", 400);
-        await client.CheckKeyAsync(key!, token);
+        await client.CheckKeyAsync(endpoint, key!, token);
         using var lease = await AcquireAsync(token);
+        await CheckOriginAsync(endpoint, token);
         var user = await GetUserAsync(ownerId, token);
         var readings = await db.KomgaReadings.Where(series => series.OwnerId == ownerId).ToListAsync(token);
         if (user.KomgaOrigin is not null && user.KomgaOrigin != origin)
@@ -56,7 +67,7 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
     public async Task<KomgaSeriesDto[]> SearchAsync(Guid ownerId, string query, CancellationToken token)
     {
         var credential = await CredentialAsync(ownerId, token);
-        return await client.SearchAsync(query, credential.Key, token);
+        return await client.SearchAsync(credential.Origin, query, credential.Key, token);
     }
 
     public async Task<bool> LinkAsync(Guid ownerId, Guid watchId, string? seriesId, CancellationToken token)
@@ -66,7 +77,7 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
         if (original is null) return false;
         var credential = await CredentialAsync(ownerId, token);
         var attempt = clock.GetUtcNow();
-        var listing = await client.ReadAsync(seriesId!, credential.Key, token);
+        var listing = await client.ReadAsync(credential.Origin, seriesId!, credential.Key, token);
 
         using var lease = await AcquireAsync(token);
         await EnsureCredentialAsync(ownerId, credential, token);
@@ -108,7 +119,7 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
         var attempt = clock.GetUtcNow();
         KomgaListing? listing = null;
         string? error = null;
-        try { listing = await client.ReadAsync(seriesId, credential.Key, token); }
+        try { listing = await client.ReadAsync(credential.Origin, seriesId, credential.Key, token); }
         catch (KomgaException exception) { error = exception.Message; }
         using var lease = await AcquireAsync(token);
         await EnsureCredentialAsync(ownerId, credential, token);
@@ -126,7 +137,7 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
 
     public async Task PollAsync(CancellationToken token)
     {
-        var origin = client.OriginText;
+        var origin = (await settings.ReadAsync(token)).Origin?.GetLeftPart(UriPartial.Authority);
         if (origin is null) return;
         var due = clock.GetUtcNow().AddMinutes(-options.Value.VersionIntervalMinutes);
         var pending = await (from reading in db.KomgaReadings.AsNoTracking()
@@ -167,20 +178,30 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
             throw new KomgaException("Cambió el vínculo de esta ficha. Recarga y vuelve a intentarlo.", 409);
     }
 
-    private string GetOrigin() => client.OriginText ?? throw new KomgaException("El servidor de Watchboard no tiene configurado un origen de Komga.", 409);
+    private async Task<Uri> RequireOriginAsync(CancellationToken token) => (await settings.ReadAsync(token)).Origin ??
+        throw new KomgaException("Configura primero la dirección de Komga en Household.", 409);
+
+    private async Task CheckOriginAsync(Uri expected, CancellationToken token)
+    {
+        if ((await settings.ReadAsync(token)).Origin != expected)
+            throw new KomgaException("Cambió la dirección de Komga. Recarga la configuración y vuelve a intentarlo.", 409);
+    }
+
     private async Task<Credential> CredentialAsync(Guid ownerId, CancellationToken token)
     {
-        var origin = GetOrigin();
+        var endpoint = await RequireOriginAsync(token);
+        var origin = endpoint.GetLeftPart(UriPartial.Authority);
         var credential = await ActiveUsers().AsNoTracking().Where(user => user.Id == ownerId && user.KomgaOrigin == origin)
             .Select(user => user.KomgaProtectedKey).SingleOrDefaultAsync(token);
         if (credential is null) throw new KomgaException("Conecta Komga antes de consultar tu biblioteca.", 409);
-        try { return new(KeyProtector(protection, ownerId, origin).Unprotect(credential), credential); }
+        try { return new(KeyProtector(protection, ownerId, origin).Unprotect(credential), credential, endpoint); }
         catch (CryptographicException) { throw new KomgaException("Vuelve a guardar la clave de Komga para este equipo.", 409); }
     }
 
     private async Task EnsureCredentialAsync(Guid ownerId, Credential credential, CancellationToken token)
     {
-        var origin = GetOrigin();
+        await CheckOriginAsync(credential.Origin, token);
+        var origin = credential.Origin.GetLeftPart(UriPartial.Authority);
         if (!await ActiveUsers().AnyAsync(user => user.Id == ownerId && user.KomgaOrigin == origin && user.KomgaProtectedKey == credential.ProtectedKey, token))
             throw new KomgaException("Cambió la conexión con Komga. Vuelve a intentarlo.", 409);
     }
@@ -199,9 +220,10 @@ internal sealed class KomgaLibrary(WatchboardDbContext db, KomgaClient client, I
     private async Task<IDisposable> AcquireAsync(CancellationToken token) => await gate.AcquireAsync(token) ??
         throw new KomgaException("Hay otra escritura en curso. Vuelve a intentarlo en unos segundos.", 409);
 
-    private sealed class Credential(string key, string protectedKey)
+    private sealed class Credential(string key, string protectedKey, Uri origin)
     {
         public string Key { get; } = key;
         public string ProtectedKey { get; } = protectedKey;
+        public Uri Origin { get; } = origin;
     }
 }

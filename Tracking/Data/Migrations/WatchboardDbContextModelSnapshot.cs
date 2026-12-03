@@ -222,6 +222,21 @@ namespace Watchboard.Api.Data.Migrations
                     b.ToTable("KomgaReadings");
                 });
 
+            modelBuilder.Entity("Watchboard.Api.Models.KomgaServerConfiguration", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("KomgaServers");
+                });
+
             modelBuilder.Entity("Watchboard.Api.Models.Location", b =>
                 {
                     b.Property<Guid>("Id")

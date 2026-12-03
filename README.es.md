@@ -62,6 +62,7 @@ en las llamadas autenticadas. Swagger describe los esquemas de entrada y salida.
 | Cuentas vinculadas y aplicaciones | `/integrations/connections`, `/modules/apps` |
 | Multimedia y flujos | `/api/v1/jellyfin/dashboard`, `/api/v1/seerr`, `/api/v1/github-actions` |
 | Seguimiento e importación de Watchboard | `/modules/tracking/dashboard`, `/modules/tracking/restore/inspect`, `/modules/tracking/restore/apply` |
+| Conexión y dirección de Komga | `GET /modules/tracking/komga/connection`, `PUT /modules/tracking/komga/server` (administrador) |
 
 - `.env.example` enumera los orígenes y ajustes de las integraciones opcionales.
   Las variables del proceso tienen prioridad frente al `.env` local.
@@ -69,8 +70,13 @@ en las llamadas autenticadas. Swagger describe los esquemas de entrada y salida.
   `<HOUSEHOLD_API_PUBLIC_URL>/integrations/callback/<provider>`. El origen web y el de
   la API del proveedor pueden ser distintos. `HOUSEHOLD_HOSTED_INTEGRATION_HOME` es
   la URL publicada opcional para vistas locales cuyos proveedores no admiten localhost.
-- Para autorizar Komga, configura `Tracking__KomgaOrigin` en el entorno del proceso
-  o del contenedor. `Tracking__EnablePolling` controla las consultas en segundo plano.
+- En **Ajustes → Integraciones → Komga**, un administrador guarda la dirección HTTPS
+  una vez. Cada usuario crea su clave en **Komga → Ajustes de cuenta → Claves API** y
+  la guarda en Household. `Tracking__KomgaOrigin` permite fijar la dirección desde
+  el entorno. `Tracking__EnablePolling` controla las consultas en segundo plano.
+- Los proveedores actualizados admiten un [permiso persistente y revocable](docs/provider-accounts.md).
+  La guía indica las versiones de cada proveedor y el orden de actualización.
+  El acceso sigue siendo temporal y los permisos vencidos requieren otro consentimiento.
 - El [ejemplo de Compose](docker-compose.example.yml) define el puerto interno **8080**
   y el almacenamiento persistente. Conserva `household.db`, `tracking.db` y las claves
   de Data Protection entre actualizaciones. Haz una copia de los datos antes de actualizar.

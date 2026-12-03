@@ -62,6 +62,7 @@ with authenticated requests. Swagger documents the request and response schemas.
 | Provider accounts and apps | `/integrations/connections`, `/modules/apps` |
 | Media and workflows | `/api/v1/jellyfin/dashboard`, `/api/v1/seerr`, `/api/v1/github-actions` |
 | Seguimiento and Watchboard import | `/modules/tracking/dashboard`, `/modules/tracking/restore/inspect`, `/modules/tracking/restore/apply` |
+| Komga connection and server address | `GET /modules/tracking/komga/connection`, `PUT /modules/tracking/komga/server` (admin) |
 
 - `.env.example` lists the optional provider origins and integration settings.
   Process environment variables take precedence over values in the local `.env`.
@@ -69,8 +70,13 @@ with authenticated requests. Swagger documents the request and response schemas.
   `<HOUSEHOLD_API_PUBLIC_URL>/integrations/callback/<provider>`. The provider's public
   browser origin and its internal API origin can differ. `HOUSEHOLD_HOSTED_INTEGRATION_HOME`
   is an optional published Household URL for local previews whose providers reject localhost callbacks.
-- Set `Tracking__KomgaOrigin` through the process or container environment to enable
-  Komga authorization. `Tracking__EnablePolling` controls background source checks.
+- In **Settings → Integrations → Komga**, an administrator saves the HTTPS address
+  once. Each user then creates an API key in **Komga → Account settings → API keys**
+  and saves it in Household. `Tracking__KomgaOrigin` is an optional environment
+  override. `Tracking__EnablePolling` controls background source checks.
+- Updated first-party providers accept a [persistent, revocable grant](docs/provider-accounts.md).
+  Use the rollout guide for the provider versions and the order in which to update
+  them. Access tokens remain short-lived; an expired grant needs new consent.
 - The [Compose example](docker-compose.example.yml) shows the container port **8080**
   and persistent storage. Keep `household.db`, `tracking.db` and the Data Protection
   keys across upgrades. Back up the data before upgrading.

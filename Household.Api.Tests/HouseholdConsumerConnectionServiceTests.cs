@@ -155,8 +155,10 @@ public class HouseholdConsumerConnectionServiceTests
         Assert.Equal(HouseholdProviderAccessStatus.MissingScope, missingScope.Status);
     }
 
-    [Fact]
-    public async Task RenewalIsScheduledWithoutAVisitAndRotatesOnlyTheStoredGrant()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenewalIsScheduledWithoutAVisitAndKeepsTheProvidersGrant(bool persistent)
     {
         await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
         var user = await fixture.AddUserAsync("idle@example.test");
@@ -168,7 +170,7 @@ public class HouseholdConsumerConnectionServiceTests
         row.AccessTokenExpiresAt = DateTime.UtcNow.AddDays(-2);
         fixture.Db.HouseholdConsumerConnections.Add(row);
         await fixture.Db.SaveChangesAsync();
-        using var handler = new RefreshHandler(row);
+        using var handler = new RefreshHandler(row, persistent);
         using var client = new HttpClient(handler);
         var service = new HouseholdConsumerConnectionService(fixture.Db, CreateRegistry(), new HouseholdConnectionCoordinator(),
             new TestHttpClientFactory(client), protection);
@@ -177,8 +179,48 @@ public class HouseholdConsumerConnectionServiceTests
         await service.RenewAsync(row.Id, CancellationToken.None);
 
         Assert.Equal(1, handler.Count);
-        Assert.Equal("new-refresh", protector.Unprotect(row.ProtectedRefreshToken));
+        Assert.Equal(persistent ? "old-refresh" : "new-refresh", protector.Unprotect(row.ProtectedRefreshToken));
+        Assert.Equal(persistent, row.RefreshTokenExpiresAt == DateTime.MaxValue);
+        Assert.Equal(persistent, (await service.GetConnectionsAsync(user.Id, CancellationToken.None)).Single(item => item.Provider == "doit").PersistentRefreshGrant);
         Assert.Empty(await service.GetRenewalsDueAsync(CancellationToken.None));
+
+        if (persistent)
+        {
+            row.AccessTokenExpiresAt = DateTime.UtcNow.AddDays(-90);
+            await fixture.Db.SaveChangesAsync();
+            fixture.Db.ChangeTracker.Clear();
+            var restarted = new HouseholdConsumerConnectionService(fixture.Db, CreateRegistry(), new HouseholdConnectionCoordinator(),
+                new TestHttpClientFactory(client), protection);
+            var access = await restarted.GetAccessAsync(user.Id, "doit", "tasks.read", false, null, CancellationToken.None);
+            Assert.Equal(HouseholdProviderAccessStatus.Success, access.Status);
+            Assert.Equal(2, handler.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData("invalid_grant")]
+    [InlineData("refresh_token_reuse")]
+    public async Task ARejectedPersistentGrantRequiresConsentRatherThanBeingRetried(string providerError)
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        var user = await fixture.AddUserAsync("revoked@example.test");
+        var row = CreateConnection(user.Id, "Revoked account", HouseholdConnectionStatus.Connected);
+        var protection = new EphemeralDataProtectionProvider();
+        row.ProtectedRefreshToken = protection.CreateProtector("Household.ConsumerConnections.Tokens.v1").Protect("old-refresh");
+        row.AccessTokenExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        row.RefreshTokenExpiresAt = DateTime.MaxValue;
+        fixture.Db.HouseholdConsumerConnections.Add(row);
+        await fixture.Db.SaveChangesAsync();
+        using var handler = new RefreshHandler(row, persistent: true, failure: providerError);
+        using var client = new HttpClient(handler);
+        var service = new HouseholdConsumerConnectionService(fixture.Db, CreateRegistry(), new HouseholdConnectionCoordinator(),
+            new TestHttpClientFactory(client), protection);
+
+        var access = await service.GetAccessAsync(user.Id, "doit", "tasks.read", false, null, CancellationToken.None);
+        Assert.Equal(HouseholdProviderAccessStatus.ConnectionRequired, access.Status);
+        Assert.Equal("provider_grant_invalid", row.LastError);
+        Assert.Empty(await service.GetRenewalsDueAsync(CancellationToken.None));
+        Assert.Equal(1, handler.Count);
     }
 
     private static User CreateUser(string email) =>
@@ -225,7 +267,7 @@ public class HouseholdConsumerConnectionServiceTests
         public HttpClient CreateClient(string name) => client ?? new();
     }
 
-    private sealed class RefreshHandler(HouseholdConsumerConnection row) : HttpMessageHandler
+    private sealed class RefreshHandler(HouseholdConsumerConnection row, bool persistent, string? failure = null) : HttpMessageHandler
     {
         public int Count { get; private set; }
 
@@ -235,11 +277,15 @@ public class HouseholdConsumerConnectionServiceTests
             Assert.EndsWith("/api/integrations/household/v1/token", request.RequestUri!.AbsolutePath);
             using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             Assert.Equal("old-refresh", payload.RootElement.GetProperty("refreshToken").GetString());
+            Assert.True(payload.RootElement.GetProperty("persistentRefreshGrant").GetBoolean());
+            if (failure is not null)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = JsonContent.Create(new { error = failure }) };
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(new
                 {
-                    tokenType = "Bearer", accessToken = "new-access", refreshToken = "new-refresh", expiresIn = 900, refreshExpiresIn = 2592000,
+                    tokenType = "Bearer", accessToken = "new-access", refreshToken = persistent ? "old-refresh" : "new-refresh", expiresIn = 900, refreshExpiresIn = 2592000,
+                    persistentRefreshGrant = persistent,
                     scope = row.GrantedScopes, connectionId = row.SourceConnectionId,
                     account = new { id = row.AccountId, displayName = row.AccountDisplayName },
                 }),

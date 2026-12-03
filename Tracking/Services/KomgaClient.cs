@@ -3,9 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.Extensions.Options;
 using Watchboard.Api.Contracts;
-using Watchboard.Api.Models;
 
 namespace Watchboard.Api.Services;
 
@@ -16,11 +14,8 @@ internal sealed class KomgaException(string message, int statusCode = 502) : Exc
 
 internal sealed record KomgaListing(string SeriesTitle, string? LatestLabel, string? LatestBookTitle);
 
-internal sealed partial class KomgaClient(IHttpClientFactory factory, IOptions<WatchboardOptions> options)
+internal sealed partial class KomgaClient(IHttpClientFactory factory)
 {
-    public Uri? Origin { get; } = ParseOrigin(options.Value.KomgaOrigin);
-    public string? OriginText => Origin?.GetLeftPart(UriPartial.Authority);
-
     public static Uri? ParseOrigin(string? input) => Uri.TryCreate(input, UriKind.Absolute, out var origin) &&
         origin.Scheme == Uri.UriSchemeHttps && origin.Host.Length != 0 && origin.UserInfo.Length == 0 &&
         origin.AbsolutePath == "/" && origin.Query.Length == 0 && origin.Fragment.Length == 0 ? origin : null;
@@ -28,48 +23,46 @@ internal sealed partial class KomgaClient(IHttpClientFactory factory, IOptions<W
     public static bool ValidKey(string? key) => key is { Length: >= 16 and <= 256 } && key.All(value => value is >= '!' and <= '~');
     public static bool ValidSeriesId(string? id) => id is { Length: >= 1 and <= 80 } && SeriesIdPattern().IsMatch(id);
 
-    public async Task CheckKeyAsync(string key, CancellationToken token)
+    public async Task CheckKeyAsync(Uri origin, string key, CancellationToken token)
     {
-        using var json = await SendAsync("/api/v1/libraries", key, null, token);
+        using var json = await SendAsync(origin, "/api/v1/libraries", key, null, token);
         if (json.RootElement.ValueKind != JsonValueKind.Array) throw InvalidPayload();
     }
 
-    public async Task<KomgaSeriesDto[]> SearchAsync(string query, string key, CancellationToken token)
+    public async Task<KomgaSeriesDto[]> SearchAsync(Uri origin, string query, string key, CancellationToken token)
     {
-        using var json = await SendAsync("/api/v1/series/list?size=12", key,
+        using var json = await SendAsync(origin, "/api/v1/series/list?size=12", key,
             new { fullTextSearch = query, condition = new { deleted = new { @operator = "isFalse" } } }, token);
-        return PageItems(json.RootElement).EnumerateArray().Select(Series).OfType<KomgaSeriesDto>().Take(12).ToArray();
+        return PageItems(json.RootElement).EnumerateArray().Select(item => Series(origin, item)).OfType<KomgaSeriesDto>().Take(12).ToArray();
     }
 
-    public async Task<KomgaListing> ReadAsync(string seriesId, string key, CancellationToken token)
+    public async Task<KomgaListing> ReadAsync(Uri origin, string seriesId, string key, CancellationToken token)
     {
         if (!ValidSeriesId(seriesId)) throw new KomgaException("El identificador de serie de Komga no es válido.", 400);
         using var overall = CancellationTokenSource.CreateLinkedTokenSource(token);
         overall.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            using var details = await SendAsync($"/api/v1/series/{seriesId}", key, null, overall.Token);
-            if (Series(details.RootElement) is not { } series || series.Id != seriesId) throw InvalidPayload();
-            var book = await LatestAsync(seriesId, key, overall.Token);
+            using var details = await SendAsync(origin, $"/api/v1/series/{seriesId}", key, null, overall.Token);
+            if (Series(origin, details.RootElement) is not { } series || series.Id != seriesId) throw InvalidPayload();
+            var book = await LatestAsync(origin, seriesId, key, overall.Token);
             return new(series.Title, book?.Label, book?.Title);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new KomgaException("Komga tardó demasiado al consultar los libros de la serie."); }
     }
 
-    public string SeriesUrl(string id) => $"{OriginText}/series/{id}";
-
-    private KomgaSeriesDto? Series(JsonElement item)
+    private static KomgaSeriesDto? Series(Uri origin, JsonElement item)
     {
         var id = Text(item, "id");
         var title = Text(Property(item, "metadata"), "title") ?? Text(item, "name");
         var count = Property(item, "booksCount");
         if (!ValidSeriesId(id) || title is null || Property(item, "deleted").ValueKind != JsonValueKind.False ||
             count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out var books) || books < 0) return null;
-        return new(id!, title, books, SeriesUrl(id!));
+        return new(id!, title, books, new Uri(origin, $"/series/{id}").AbsoluteUri);
     }
 
-    private async Task<OwnedBook?> LatestAsync(string seriesId, string key, CancellationToken token)
+    private async Task<OwnedBook?> LatestAsync(Uri origin, string seriesId, string key, CancellationToken token)
     {
         var query = new
         {
@@ -83,7 +76,7 @@ internal sealed partial class KomgaClient(IHttpClientFactory factory, IOptions<W
         OwnedBook? highestChapter = null;
         for (var page = 0; page < 32; page++)
         {
-            using var json = await SendAsync($"/api/v1/books/list?size=100&sort=metadata.numberSort,desc&page={page}", key, query, token);
+            using var json = await SendAsync(origin, $"/api/v1/books/list?size=100&sort=metadata.numberSort,desc&page={page}", key, query, token);
             foreach (var item in PageItems(json.RootElement).EnumerateArray())
             {
                 if (Text(item, "seriesId") != seriesId || Property(item, "deleted").ValueKind != JsonValueKind.False ||
@@ -123,9 +116,8 @@ internal sealed partial class KomgaClient(IHttpClientFactory factory, IOptions<W
             ? number : null;
     }
 
-    private async Task<JsonDocument> SendAsync(string path, string key, object? body, CancellationToken token)
+    private async Task<JsonDocument> SendAsync(Uri origin, string path, string key, object? body, CancellationToken token)
     {
-        var origin = Origin ?? throw new KomgaException("El servidor de Watchboard no tiene configurado un origen de Komga.", 409);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, new Uri(origin, path));

@@ -14,7 +14,8 @@ public record HouseholdConnectionDto(
     DateTime? ConnectedAt,
     DateTime? LastValidatedAt,
     string? LastError,
-    string? HostedSettingsUrl = null
+    string? HostedSettingsUrl = null,
+    bool PersistentRefreshGrant = false
 );
 
 public record HouseholdAuthorizationResponse(string AuthorizationUrl);

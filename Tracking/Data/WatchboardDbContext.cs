@@ -12,10 +12,13 @@ public sealed class WatchboardDbContext(DbContextOptions<WatchboardDbContext> op
     public DbSet<PriceObservation> Prices => Set<PriceObservation>();
     public DbSet<MangaWatch> Manga => Set<MangaWatch>();
     public DbSet<KomgaSeriesReading> KomgaReadings => Set<KomgaSeriesReading>();
+    public DbSet<KomgaServerConfiguration> KomgaServers => Set<KomgaServerConfiguration>();
     public DbSet<TrackingImportReceipt> ImportReceipts => Set<TrackingImportReceipt>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        builder.Entity<KomgaServerConfiguration>().Property(item => item.Id).ValueGeneratedNever();
+        builder.Entity<KomgaServerConfiguration>().Property(item => item.Origin).HasMaxLength(500);
         builder.Entity<TrackingImportReceipt>().HasKey(receipt => new { receipt.Source, receipt.LegacyOwnerId, receipt.OwnerId });
         builder.Entity<TrackingImportReceipt>().Property(receipt => receipt.Source).HasMaxLength(100);
         builder.Entity<TrackingImportReceipt>().HasOne<AppUser>().WithMany().HasForeignKey(receipt => receipt.OwnerId);
