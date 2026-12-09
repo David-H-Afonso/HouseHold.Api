@@ -69,6 +69,13 @@ para una comprobación manual de precios. Si se pone en cola, responde `202 Acce
 y termina aunque se cierre el navegador. Consulta las lecturas resultantes en
 `/modules/tracking/dashboard`.
 
+La ruta de actualización forzada de **PhoneBox** (`POST /internal/phonebox/tracking/refresh/{ownerId}`)
+comprueba precios, versiones y manga de una cuenta activa, y espera a que termine.
+Es una operación interna del contenedor, no una API pública: solo admite conexiones
+loopback dentro de `household-api`, responde `404` desde Nginx y el puerto publicado,
+y limita su uso a una solicitud cada 30 segundos. Invócala solo por el SSH existente
+y `docker exec household-api curl http://127.0.0.1:8080/...`. No publiques ni expongas `/internal`.
+
 - `.env.example` enumera los orígenes y ajustes de las integraciones opcionales.
   Las variables del proceso tienen prioridad frente al `.env` local.
 - Cada proveedor debe admitir la URI de retorno exacta

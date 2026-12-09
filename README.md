@@ -68,6 +68,14 @@ with authenticated requests. Swagger documents the request and response schemas.
 for a manual price check. A queued check returns `202 Accepted` and continues after
 the browser disconnects. Read `/modules/tracking/dashboard` for the resulting readings.
 
+The **PhoneBox forced refresh** route (`POST /internal/phonebox/tracking/refresh/{ownerId}`)
+forces prices, software versions and manga for one enabled account and waits for the
+results. It is an internal container operation, not a public API: it accepts requests
+only from loopback inside `household-api`, returns `404` through Nginx and the
+host-published port, and is rate-limited to one request per 30 seconds. Invoke it only
+through the existing SSH access and `docker exec household-api curl http://127.0.0.1:8080/...`.
+Do not expose or proxy `/internal`.
+
 - `.env.example` lists the optional provider origins and integration settings.
   Process environment variables take precedence over values in the local `.env`.
 - A provider must allow the exact callback URI

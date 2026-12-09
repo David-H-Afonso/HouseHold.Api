@@ -306,6 +306,8 @@ builder.Services.AddRateLimiter(options =>
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(12, TimeSpan.FromMinutes(1))));
     options.AddPolicy("manga-covers", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(90, TimeSpan.FromMinutes(1))));
+    options.AddPolicy("phonebox-refresh", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => Window(1, TimeSpan.FromSeconds(30))));
     options.AddPolicy("app-read", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(12, TimeSpan.FromMinutes(1))));
     options.AddPolicy("seerr-read", context => RateLimitPartition.GetFixedWindowLimiter(
@@ -624,6 +626,7 @@ app.MapGitHubActionsEndpoints();
 app.MapCasaOsUpdateEndpoints();
 app.MapSeerrEndpoints();
 app.MapTracking();
+app.MapPhoneBoxRefreshEndpoint();
 
 app.Run();
 
