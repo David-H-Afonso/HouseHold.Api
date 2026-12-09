@@ -28,6 +28,10 @@ public static class TrackingModule
             .Validate(options => options.KomgaOrigin is null || KomgaClient.ParseOrigin(options.KomgaOrigin) is not null,
                 "Tracking:KomgaOrigin must be an HTTPS origin without a path.")
             .ValidateOnStart();
+        builder.Services.AddOptions<PhoneBoxPublisherOptions>().Bind(builder.Configuration.GetSection("Tracking:PhoneBox"))
+            .Validate(PhoneBoxSnapshotPublisher.IsValidOptions,
+                "Tracking:PhoneBox must use a private-LAN HTTPS webhook, a pinned certificate, a separate webhook key and a valid account ID.")
+            .ValidateOnStart();
         builder.Services.AddDbContext<WatchboardDbContext>((services, options) =>
         {
             var path = services.GetRequiredService<IOptions<WatchboardOptions>>().Value.DatabasePath!;
@@ -53,7 +57,11 @@ public static class TrackingModule
         builder.Services.AddScoped<ILocalVersionDetector, LocalVersionDetector>();
         builder.Services.AddScoped<ConfigurationService>();
         builder.Services.AddHostedService<PollingWorker>();
+        builder.Services.AddHostedService<PhoneBoxSnapshotPublisher>();
 
+        builder.Services.AddHttpClient("PhoneBoxWebhook", client => client.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(services => PhoneBoxSnapshotPublisher.CreatePinnedHandler(
+                services.GetRequiredService<IOptions<PhoneBoxPublisherOptions>>().Value.CertificateSha256));
         builder.Services.AddHttpClient("sources", client =>
         {
             client.Timeout = TimeSpan.FromSeconds(15);
