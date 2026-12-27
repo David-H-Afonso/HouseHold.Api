@@ -66,9 +66,7 @@ public static class AdminRecoveryCommand
         }
         if (!PasswordMeetsRequirements(password))
         {
-            Console.Error.WriteLine(
-                "Password must contain at least 12 characters, including uppercase, lowercase, number, and symbol."
-            );
+            Console.Error.WriteLine("Password must have between 1 and 128 characters.");
             return 2;
         }
 
@@ -85,12 +83,8 @@ public static class AdminRecoveryCommand
         return 0;
     }
 
-    public static bool PasswordMeetsRequirements(string password) =>
-        password.Length >= 12
-        && password.Any(char.IsUpper)
-        && password.Any(char.IsLower)
-        && password.Any(char.IsDigit)
-        && password.Any(character => !char.IsLetterOrDigit(character));
+    public static bool PasswordMeetsRequirements(string? password) =>
+        password is { Length: >= 1 and <= 128 };
 
     private static string ReadSecret()
     {

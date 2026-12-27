@@ -25,12 +25,12 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
         var validation = ValidateIdentity(request.Email, request.UserName);
         if (validation is not null) return (null, null, validation);
         var email = request.Email.Trim().ToLowerInvariant();
-        if (await db.Users.AnyAsync(user => user.Email.ToLower() == email, cancellationToken))
+        if (await UserNames.IsTakenAsync(db, email, request.UserName, null, cancellationToken))
             return (null, null, "email_exists");
-        var generatedPassword = string.IsNullOrWhiteSpace(request.TemporaryPassword);
+        var generatedPassword = string.IsNullOrEmpty(request.TemporaryPassword);
         var password = generatedPassword ? GenerateTemporaryPassword() : request.TemporaryPassword!;
         if (!AdminRecoveryCommand.PasswordMeetsRequirements(password))
-            return (null, null, "password_too_weak");
+            return (null, null, "invalid_password");
 
         var user = new User
         {
@@ -39,7 +39,7 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 12),
             IsAdmin = request.IsAdmin,
             IsActive = true,
-            RequiresPasswordChange = true,
+            RequiresPasswordChange = generatedPassword,
         };
         db.Users.Add(user);
         AddAudit(actorUserId, user.Id, "user.created");
@@ -62,7 +62,7 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
             var user = await db.Users.SingleOrDefaultAsync(item => item.Id == userId, cancellationToken);
             if (user is null) return (null, "not_found");
             var email = request.Email.Trim().ToLowerInvariant();
-            if (await db.Users.AnyAsync(item => item.Id != userId && item.Email.ToLower() == email, cancellationToken))
+            if (await UserNames.IsTakenAsync(db, email, request.UserName, userId, cancellationToken))
                 return (null, "email_exists");
 
             var removesActiveAdmin = user.IsAdmin && user.IsActive && (!request.IsAdmin || !request.IsActive);
@@ -97,19 +97,22 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
     public async Task<(string? TemporaryPassword, string? Error)> ResetPasswordAsync(
         Guid actorUserId,
         Guid userId,
+        string? chosenPassword,
         CancellationToken cancellationToken
     )
     {
+        var generatedPassword = string.IsNullOrEmpty(chosenPassword);
+        var password = generatedPassword ? GenerateTemporaryPassword() : chosenPassword!;
+        if (!AdminRecoveryCommand.PasswordMeetsRequirements(password)) return (null, "invalid_password");
         var user = await db.Users.SingleOrDefaultAsync(item => item.Id == userId, cancellationToken);
         if (user is null) return (null, "not_found");
-        var password = GenerateTemporaryPassword();
         user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 12);
-        user.RequiresPasswordChange = true;
+        user.RequiresPasswordChange = generatedPassword;
         user.SessionVersion++;
         await RevokeSessionsAsync(user.Id, cancellationToken);
         AddAudit(actorUserId, user.Id, "user.password_reset");
         await db.SaveChangesAsync(cancellationToken);
-        return (password, null);
+        return (generatedPassword ? password : null, null);
     }
 
     public async Task<(InvitationCreatedDto? Invitation, string? Error)> CreateInvitationAsync(
@@ -121,7 +124,7 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
         var validation = ValidateIdentity(request.Email, request.UserName);
         if (validation is not null) return (null, validation);
         var email = request.Email.Trim().ToLowerInvariant();
-        if (await db.Users.AnyAsync(user => user.Email.ToLower() == email, cancellationToken))
+        if (await UserNames.IsTakenAsync(db, email, request.UserName, null, cancellationToken))
             return (null, "email_exists");
 
         var rawToken = Base64Url(RandomNumberGenerator.GetBytes(32));
@@ -148,7 +151,7 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
         if (string.IsNullOrWhiteSpace(request.Token) || request.Token.Length > 256)
             return (null, "invalid_invitation");
         if (!AdminRecoveryCommand.PasswordMeetsRequirements(request.Password))
-            return (null, "password_too_weak");
+            return (null, "invalid_password");
 
         var hash = AuthService.HashToken(request.Token);
         var now = DateTime.UtcNow;
@@ -157,7 +160,7 @@ public sealed class UserAdministrationService(AppDbContext db) : IUserAdministra
             cancellationToken
         );
         if (invitation is null) return (null, "invalid_invitation");
-        if (await db.Users.AnyAsync(user => user.Email.ToLower() == invitation.Email, cancellationToken))
+        if (await UserNames.IsTakenAsync(db, invitation.Email, invitation.UserName, null, cancellationToken))
             return (null, "invalid_invitation");
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);

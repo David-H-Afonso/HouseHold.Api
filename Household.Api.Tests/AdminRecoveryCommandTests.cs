@@ -5,13 +5,11 @@ namespace Household.Api.Tests;
 public class AdminRecoveryCommandTests
 {
     [Theory]
-    [InlineData("Short1!", false)]
-    [InlineData("alllowercase1!", false)]
-    [InlineData("ALLUPPERCASE1!", false)]
-    [InlineData("NoNumberSymbol!", false)]
-    [InlineData("NoSymbolNumber1", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("1", true)]
     [InlineData("ValidRecovery!2026", true)]
-    public void Password_policy_rejects_weak_recovery_passwords(string password, bool expected)
+    public void Password_only_has_to_be_present(string? password, bool expected)
     {
         Assert.Equal(expected, AdminRecoveryCommand.PasswordMeetsRequirements(password));
     }

@@ -52,12 +52,12 @@ and sign in with the initial account. Turn off seeding once the account exists.
 
 ## API and configuration
 
-Sign in through `POST /auth/login` and send `Authorization: Bearer <access-token>`
+Sign in through `POST /auth/login` with the email or the user name and send `Authorization: Bearer <access-token>`
 with authenticated requests. Swagger documents the request and response schemas.
 
 | Area | Routes |
 | --- | --- |
-| Sessions and invitations | `/auth/login`, `/auth/refresh`, `/auth/me`, `/invitations/redeem` |
+| Sessions and invitations | `/auth/login`, `/auth/refresh`, `/auth/sessions`, `/auth/me`, `/invitations/redeem` |
 | Saved daily summary and layout | `/dashboard/readings`, `/api/v1/dashboard/layout` |
 | Provider accounts and apps | `/integrations/connections`, `/modules/apps` |
 | Media and workflows | `/api/v1/jellyfin/dashboard`, `/api/v1/seerr`, `/api/v1/github-actions` |

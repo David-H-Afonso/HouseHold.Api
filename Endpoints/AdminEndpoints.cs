@@ -49,15 +49,19 @@ public static class AdminEndpoints
 
         group.MapPost("/users/{id:guid}/reset-password", async (
             Guid id,
+            ResetPasswordRequest? request,
             HttpContext context,
             IUserAdministrationService service,
             CancellationToken ct) =>
         {
             if (!context.IsAdmin() || context.GetUserId() is not Guid actorId) return Results.Forbid();
-            var result = await service.ResetPasswordAsync(actorId, id, ct);
-            return result.Error == "not_found"
-                ? Results.NotFound()
-                : Results.Ok(new TemporaryPasswordDto(id, result.TemporaryPassword!));
+            var result = await service.ResetPasswordAsync(actorId, id, request?.Password, ct);
+            return result.Error switch
+            {
+                null => Results.Ok(new TemporaryPasswordDto(id, result.TemporaryPassword)),
+                "not_found" => Results.NotFound(),
+                _ => Results.BadRequest(new { code = result.Error }),
+            };
         });
 
         group.MapPost("/invitations", async (

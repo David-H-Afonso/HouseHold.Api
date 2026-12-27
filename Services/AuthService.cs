@@ -31,21 +31,29 @@ public class AuthService : IAuthService
 
     // ── Login ─────────────────────────────────────────────────────────────────
 
-    public async Task<LoginResponse?> LoginAsync(string email, string password, string? userAgent, string? deviceName)
+    public async Task<LoginResponse?> LoginAsync(string userNameOrEmail, string password, string? userAgent, string? deviceName)
     {
-        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password) || email.Length > 320 || password.Length > 1024)
+        if (string.IsNullOrWhiteSpace(userNameOrEmail) || string.IsNullOrEmpty(password) || userNameOrEmail.Length > 320 || password.Length > 1024)
             return null;
         await SessionGate.WaitAsync();
         try
         {
-            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == email.ToLower() && u.IsActive);
+            var name = userNameOrEmail.Trim().ToLower();
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == name && u.IsActive);
+            if (user == null)
+            {
+                // Names did not have to be unique before: if two accounts share one, only the email tells them apart.
+                var sameName = await _context.Users.Where(u => u.UserName.ToLower() == name).Take(2).ToListAsync();
+                user = sameName is [{ IsActive: true }] ? sameName[0] : null;
+            }
 
             var passwordMatches = VerifyPassword(password, user?.PasswordHash ?? DummyPasswordHash);
             if (user == null || !passwordMatches)
                 return null;
 
-            var (accessToken, accessExpires) = GenerateAccessToken(user);
-            var (rawRefresh, refreshToken) = await CreateRefreshTokenAsync(user.Id, userAgent, deviceName);
+            var sessionId = Guid.NewGuid();
+            var (accessToken, accessExpires) = GenerateAccessToken(user, sessionId);
+            var (rawRefresh, _) = await CreateRefreshTokenAsync(user.Id, sessionId, DateTime.UtcNow, userAgent, deviceName);
 
             return new LoginResponse(
                 UserId: user.Id,
@@ -86,13 +94,13 @@ public class AuthService : IAuthService
             if (!existing.IsActive)
             {
                 _logger.LogWarning(
-                    "Refresh token reuse detected for user {UserId}. Revoking all active tokens.",
+                    "Refresh token reuse detected for user {UserId}. Closing that session.",
                     existing.UserId
                 );
-                var allActive = await _context
-                    .RefreshTokens.Where(rt => rt.UserId == existing.UserId && rt.RevokedAt == null)
+                var sessionTokens = await _context
+                    .RefreshTokens.Where(rt => rt.SessionId == existing.SessionId && rt.RevokedAt == null)
                     .ToListAsync();
-                foreach (var t in allActive)
+                foreach (var t in sessionTokens)
                     t.RevokedAt = DateTime.UtcNow;
                 await _context.SaveChangesAsync();
                 return null;
@@ -105,14 +113,15 @@ public class AuthService : IAuthService
             existing.RevokedAt = DateTime.UtcNow;
 
         // Issue new refresh token
-            var (newRawRefresh, newRefreshToken) = await CreateRefreshTokenAsync(existing.UserId, userAgent, deviceName);
+            var (newRawRefresh, newRefreshToken) = await CreateRefreshTokenAsync(
+                existing.UserId, existing.SessionId, existing.SessionStartedAt, userAgent, deviceName);
 
         // Link for audit trail
             existing.ReplacedByTokenId = newRefreshToken.Id;
 
             await _context.SaveChangesAsync();
 
-            var (accessToken, accessExpires) = GenerateAccessToken(existing.User);
+            var (accessToken, accessExpires) = GenerateAccessToken(existing.User, existing.SessionId);
 
             return new RefreshResponse(
                 AccessToken: accessToken,
@@ -159,8 +168,50 @@ public class AuthService : IAuthService
         return tokens.Count;
     }
 
+    // ── Sessions ──────────────────────────────────────────────────────────────
+
+    public Task<bool> IsSessionActiveAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        return _context.RefreshTokens.AsNoTracking().AnyAsync(
+            token => token.SessionId == sessionId && token.UserId == userId && token.RevokedAt == null && token.ExpiresAt > now,
+            cancellationToken);
+    }
+
+    public Task<List<UserSessionDto>> GetSessionsAsync(Guid userId, Guid? currentSessionId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        return _context.RefreshTokens.AsNoTracking()
+            .Where(token => token.UserId == userId && token.RevokedAt == null && token.ExpiresAt > now)
+            .OrderByDescending(token => token.CreatedAt)
+            .Select(token => new UserSessionDto(
+                token.SessionId,
+                token.UserAgent,
+                DateTime.SpecifyKind(token.SessionStartedAt, DateTimeKind.Utc),
+                DateTime.SpecifyKind(token.CreatedAt, DateTimeKind.Utc),
+                token.SessionId == currentSessionId))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> CloseSessionAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        return await _context.RefreshTokens
+            .Where(token => token.UserId == userId && token.SessionId == sessionId && token.RevokedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(token => token.RevokedAt, now), cancellationToken) > 0;
+    }
+
+    public Task CloseOtherSessionsAsync(Guid userId, Guid? currentSessionId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        return _context.RefreshTokens
+            .Where(token => token.UserId == userId && token.SessionId != currentSessionId && token.RevokedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(token => token.RevokedAt, now), cancellationToken);
+    }
+
     public async Task<string?> ChangePasswordAsync(
         Guid userId,
+        Guid? currentSessionId,
         string currentPassword,
         string newPassword,
         CancellationToken cancellationToken
@@ -168,12 +219,8 @@ public class AuthService : IAuthService
     {
         if (string.IsNullOrEmpty(currentPassword) || currentPassword.Length > 1024)
             return "invalid_current_password";
-        if (
-            string.IsNullOrEmpty(newPassword)
-            || newPassword.Length > 128
-            || !AdminRecoveryCommand.PasswordMeetsRequirements(newPassword)
-        )
-            return "password_too_weak";
+        if (!AdminRecoveryCommand.PasswordMeetsRequirements(newPassword))
+            return "invalid_password";
 
         await SessionGate.WaitAsync(cancellationToken);
         try
@@ -185,10 +232,9 @@ public class AuthService : IAuthService
 
             user.PasswordHash = HashPassword(newPassword);
             user.RequiresPasswordChange = false;
-            user.SessionVersion++;
 
             var sessions = await _context
-                .RefreshTokens.Where(token => token.UserId == userId && token.RevokedAt == null)
+                .RefreshTokens.Where(token => token.UserId == userId && token.SessionId != currentSessionId && token.RevokedAt == null)
                 .ToListAsync(cancellationToken);
             var now = DateTime.UtcNow;
             foreach (var session in sessions)
@@ -215,7 +261,7 @@ public class AuthService : IAuthService
 
     public async Task<User?> CreateUserAsync(string email, string userName, string password, bool isAdmin)
     {
-        if (await _context.Users.AnyAsync(u => u.Email.ToLower() == email.ToLower()))
+        if (await UserNames.IsTakenAsync(_context, email, userName, null, CancellationToken.None))
             return null;
 
         var user = new User
@@ -239,7 +285,7 @@ public class AuthService : IAuthService
 
     public bool VerifyPassword(string password, string hash) => BCrypt.Net.BCrypt.Verify(password, hash);
 
-    private (string accessToken, DateTime expiresAt) GenerateAccessToken(User user)
+    private (string accessToken, DateTime expiresAt) GenerateAccessToken(User user, Guid sessionId)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_jwtSettings.SecretKey);
@@ -250,6 +296,7 @@ public class AuthService : IAuthService
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Name, user.UserName),
+            new(HouseholdClaimTypes.SessionId, sessionId.ToString()),
             new(HouseholdClaimTypes.SessionVersion, user.SessionVersion.ToString()),
             new(HouseholdClaimTypes.RequiresPasswordChange, user.RequiresPasswordChange.ToString().ToLowerInvariant()),
         };
@@ -274,6 +321,8 @@ public class AuthService : IAuthService
 
     private async Task<(string rawToken, RefreshToken entity)> CreateRefreshTokenAsync(
         Guid userId,
+        Guid sessionId,
+        DateTime sessionStartedAt,
         string? userAgent,
         string? deviceName
     )
@@ -284,6 +333,8 @@ public class AuthService : IAuthService
         var entity = new RefreshToken
         {
             UserId = userId,
+            SessionId = sessionId,
+            SessionStartedAt = sessionStartedAt,
             TokenHash = tokenHash,
             ExpiresAt = DateTime.UtcNow.AddDays(_jwtSettings.RefreshTokenDays),
             UserAgent = NormalizeMetadata(userAgent, 512),

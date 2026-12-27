@@ -218,7 +218,9 @@ builder
             {
                 var userId = ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
                 var version = ctx.Principal?.FindFirstValue(HouseholdClaimTypes.SessionVersion);
-                if (!Guid.TryParse(userId, out var parsedUserId) || !int.TryParse(version, out var parsedVersion))
+                // A token without a session is refused too: the web exchanges its refresh token for one that has it.
+                if (!Guid.TryParse(userId, out var parsedUserId) || !int.TryParse(version, out var parsedVersion)
+                    || !Guid.TryParse(ctx.Principal?.FindFirstValue(HouseholdClaimTypes.SessionId), out var sessionId))
                 {
                     ctx.Fail("Session is invalid.");
                     return;
@@ -236,6 +238,12 @@ builder
                         return;
                     }
                     userState = (state.SessionVersion, state.RequiresPasswordChange);
+                    var auth = ctx.HttpContext.RequestServices.GetRequiredService<IAuthService>();
+                    if (!await auth.IsSessionActiveAsync(parsedUserId, sessionId, ctx.HttpContext.RequestAborted))
+                    {
+                        ctx.Fail("Session was closed.");
+                        return;
+                    }
                 }
                 catch (OperationCanceledException) when (ctx.HttpContext.RequestAborted.IsCancellationRequested)
                 {
@@ -293,9 +301,11 @@ builder.Services.AddRateLimiter(options =>
         AutoReplenishment = true,
     };
     options.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => Window(10, TimeSpan.FromMinutes(5))));
+        ClientAddress.Of(context) ?? "unknown", _ => Window(20, TimeSpan.FromMinutes(1))));
+    options.AddPolicy("refresh", context => RateLimitPartition.GetFixedWindowLimiter(
+        ClientAddress.Of(context) ?? "unknown", _ => Window(60, TimeSpan.FromMinutes(1))));
     options.AddPolicy("invite", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => Window(10, TimeSpan.FromMinutes(10))));
+        ClientAddress.Of(context) ?? "unknown", _ => Window(10, TimeSpan.FromMinutes(10))));
     options.AddPolicy("admin", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", _ => Window(30, TimeSpan.FromMinutes(1))));
     options.AddPolicy("mutation", context => RateLimitPartition.GetFixedWindowLimiter(
@@ -417,6 +427,7 @@ builder.Services.AddSwaggerGen(c =>
 });
 
 // ── Services ──────────────────────────────────────────────────────────────────
+builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IFoodItemService, FoodItemService>();
 builder.Services.AddScoped<IDishService, DishService>();
@@ -641,7 +652,7 @@ static async Task SeedAsync(AppDbContext db, SeedSettings settings, ILogger logg
         return;
 
     if (!AdminRecoveryCommand.PasswordMeetsRequirements(settings.AdminPassword))
-        throw new InvalidOperationException("Seed admin password does not meet the minimum password policy.");
+        throw new InvalidOperationException("The seed admin password cannot be empty.");
     var passwordHash = BCrypt.Net.BCrypt.HashPassword(settings.AdminPassword, workFactor: 12);
 
     var admin = new User

@@ -14,8 +14,12 @@ public static class AuthEndpoints
         group
             .MapPost(
                 "/login",
-                async (LoginRequest request, IAuthService authService, HttpContext ctx) =>
+                async (LoginRequest request, IAuthService authService, LoginThrottle throttle, HttpContext ctx) =>
                 {
+                    if (string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 320)
+                        return Results.Unauthorized();
+                    if (!throttle.TryEnter(request.Email))
+                        return Results.StatusCode(StatusCodes.Status429TooManyRequests);
                     var userAgent = ctx.Request.Headers.UserAgent.ToString();
                     var deviceName = ctx.Request.Headers["X-Device-Name"].ToString();
 
@@ -40,7 +44,7 @@ public static class AuthEndpoints
             )
             .WithName("Refresh")
             .WithSummary("Rotate refresh token and get a new access token")
-            .RequireRateLimiting("login");
+            .RequireRateLimiting("refresh");
 
         group
             .MapPost(
@@ -97,17 +101,42 @@ public static class AuthEndpoints
 
                     var error = await authService.ChangePasswordAsync(
                         userId.Value,
+                        ctx.GetSessionId(),
                         request.CurrentPassword,
                         request.NewPassword,
                         cancellationToken
                     );
                     return error == null
-                        ? Results.Ok(new ChangePasswordResponse("password_changed", ReauthenticationRequired: true))
+                        ? Results.Ok(new ChangePasswordResponse("password_changed", ReauthenticationRequired: false))
                         : Results.BadRequest(new { code = error });
                 }
             )
             .WithName("ChangePassword")
-            .WithSummary("Change the current user's password and revoke all sessions")
+            .WithSummary("Change the current user's password and close the other sessions")
+            .RequireRateLimiting("mutation");
+
+        authed.MapGet("/sessions", async (HttpContext ctx, IAuthService authService, CancellationToken ct) =>
+            ctx.GetUserId() is Guid userId
+                ? Results.Ok(await authService.GetSessionsAsync(userId, ctx.GetSessionId(), ct))
+                : Results.Unauthorized())
+            .WithName("GetSessions")
+            .WithSummary("List the open sessions of the current user");
+
+        authed.MapDelete("/sessions/{id:guid}", async (Guid id, HttpContext ctx, IAuthService authService, CancellationToken ct) =>
+            ctx.GetUserId() is not Guid userId ? Results.Unauthorized()
+                : await authService.CloseSessionAsync(userId, id, ct) ? Results.NoContent() : Results.NotFound())
+            .WithName("CloseSession")
+            .WithSummary("Close one session of the current user")
+            .RequireRateLimiting("mutation");
+
+        authed.MapDelete("/sessions", async (HttpContext ctx, IAuthService authService, CancellationToken ct) =>
+        {
+            if (ctx.GetUserId() is not Guid userId) return Results.Unauthorized();
+            await authService.CloseOtherSessionsAsync(userId, ctx.GetSessionId(), ct);
+            return Results.NoContent();
+        })
+            .WithName("CloseOtherSessions")
+            .WithSummary("Close every session of the current user except this one")
             .RequireRateLimiting("mutation");
 
         authed

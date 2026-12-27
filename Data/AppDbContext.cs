@@ -232,6 +232,7 @@ public class AppDbContext : DbContext
             e.HasKey(rt => rt.Id);
             e.HasIndex(rt => rt.TokenHash).IsUnique();
             e.HasIndex(rt => rt.UserId);
+            e.HasIndex(rt => rt.SessionId);
             e.Property(rt => rt.TokenHash).IsRequired();
 
             e.HasOne(rt => rt.User)

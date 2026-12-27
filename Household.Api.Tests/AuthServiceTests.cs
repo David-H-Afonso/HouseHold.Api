@@ -22,6 +22,7 @@ public sealed class AuthServiceTests
 
         var error = await service.ChangePasswordAsync(
             user.Id,
+            null,
             "Wrong!Password9",
             "Replacement!Password8",
             CancellationToken.None
@@ -35,7 +36,7 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task ChangePassword_WeakNewPassword_DoesNotChangeCredentialsOrSessions()
+    public async Task ChangePassword_EmptyNewPassword_DoesNotChangeCredentialsOrSessions()
     {
         await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
         var user = await AddUserAsync(fixture, CurrentPassword);
@@ -45,12 +46,13 @@ public sealed class AuthServiceTests
 
         var error = await service.ChangePasswordAsync(
             user.Id,
+            null,
             CurrentPassword,
-            "too-weak",
+            "",
             CancellationToken.None
         );
 
-        Assert.Equal("password_too_weak", error);
+        Assert.Equal("invalid_password", error);
         Assert.Equal(originalHash, user.PasswordHash);
         Assert.Equal(0, user.SessionVersion);
         Assert.Null(session.RevokedAt);
@@ -58,7 +60,7 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task ChangePassword_Success_ChangesHashRevokesSessionsAndAdvancesVersion()
+    public async Task ChangePassword_Success_ChangesHashAndRevokesTheOtherSessions()
     {
         await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
         var user = await AddUserAsync(fixture, CurrentPassword);
@@ -68,10 +70,11 @@ public sealed class AuthServiceTests
         var expiredSession = await AddSessionAsync(fixture, user.Id, "expired-session", DateTime.UtcNow.AddMinutes(-1));
         var originalHash = user.PasswordHash;
         var service = CreateService(fixture);
-        const string newPassword = "Replacement!Password8";
+        const string newPassword = "1";
 
         var error = await service.ChangePasswordAsync(
             user.Id,
+            null,
             CurrentPassword,
             newPassword,
             CancellationToken.None
@@ -82,7 +85,7 @@ public sealed class AuthServiceTests
         Assert.True(BCrypt.Net.BCrypt.Verify(newPassword, user.PasswordHash));
         Assert.False(BCrypt.Net.BCrypt.Verify(CurrentPassword, user.PasswordHash));
         Assert.False(user.RequiresPasswordChange);
-        Assert.Equal(5, user.SessionVersion);
+        Assert.Equal(4, user.SessionVersion);
         Assert.NotNull(activeSession.RevokedAt);
         Assert.NotNull(expiredSession.RevokedAt);
 
@@ -127,6 +130,59 @@ public sealed class AuthServiceTests
         Assert.Null(session.RevokedAt);
         Assert.Single(fixture.Db.RefreshTokens);
     }
+
+    [Fact]
+    public async Task Login_AcceptsTheNameButNeverGuessesBetweenTwoAccounts()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        var user = await AddUserAsync(fixture, "1");
+        user.UserName = "Ana";
+        await fixture.Db.SaveChangesAsync();
+        var service = CreateService(fixture);
+
+        Assert.Equal(user.Id, (await service.LoginAsync(" ANA ", "1", null, null))?.UserId);
+        Assert.Equal(user.Id, (await service.LoginAsync(user.Email.ToUpperInvariant(), "1", null, null))?.UserId);
+        Assert.Null(await service.CreateUserAsync("other@example.test", "ana", "1", false));
+
+        var other = await AddUserAsync(fixture, "1");
+        other.UserName = "ana";
+        await fixture.Db.SaveChangesAsync();
+        Assert.Null(await service.LoginAsync("ana", "1", null, null));
+        Assert.Equal(other.Id, (await service.LoginAsync(other.Email, "1", null, null))?.UserId);
+    }
+
+    [Fact]
+    public async Task Sessions_SurviveRenewalAndCloseOneByOne()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        var user = await AddUserAsync(fixture, "1");
+        var service = CreateService(fixture);
+        var phone = (await service.LoginAsync(user.Email, "1", "phone", null))!;
+        var pc = (await service.LoginAsync(user.Email, "1", "pc", null))!;
+        var pcSession = SessionOf(pc.AccessToken);
+        var renewed = await service.RefreshAsync(pc.RefreshToken, "pc", null);
+        Assert.Equal(pcSession, SessionOf(renewed!.AccessToken));
+
+        var sessions = await service.GetSessionsAsync(user.Id, pcSession, CancellationToken.None);
+        Assert.Equal(2, sessions.Count);
+        Assert.Equal("pc", Assert.Single(sessions, session => session.IsCurrent).Device);
+
+        var phoneSession = SessionOf(phone.AccessToken);
+        Assert.False(await service.CloseSessionAsync(Guid.NewGuid(), phoneSession, CancellationToken.None));
+        Assert.True(await service.CloseSessionAsync(user.Id, phoneSession, CancellationToken.None));
+        fixture.Db.ChangeTracker.Clear(); // Every request works with its own context.
+        Assert.False(await service.IsSessionActiveAsync(user.Id, phoneSession, CancellationToken.None));
+        Assert.Null(await service.RefreshAsync(phone.RefreshToken, null, null));
+        Assert.True(await service.IsSessionActiveAsync(user.Id, pcSession, CancellationToken.None));
+
+        var tablet = SessionOf((await service.LoginAsync(user.Email, "1", "tablet", null))!.AccessToken);
+        Assert.Null(await service.ChangePasswordAsync(user.Id, pcSession, "1", "2", CancellationToken.None));
+        Assert.False(await service.IsSessionActiveAsync(user.Id, tablet, CancellationToken.None));
+        Assert.True(await service.IsSessionActiveAsync(user.Id, pcSession, CancellationToken.None));
+    }
+
+    private static Guid SessionOf(string accessToken) => Guid.Parse(
+        new JwtSecurityTokenHandler().ReadJwtToken(accessToken).Claims.Single(claim => claim.Type == HouseholdClaimTypes.SessionId).Value);
 
     private static AuthService CreateService(UserSettingsServiceTests.TestDb fixture) =>
         new(

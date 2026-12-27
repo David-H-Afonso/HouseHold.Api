@@ -52,12 +52,12 @@ y entra con la cuenta inicial. Desactiva la creación inicial cuando la cuenta e
 
 ## API y configuración
 
-Inicia sesión con `POST /auth/login` y envía `Authorization: Bearer <access-token>`
+Inicia sesión con `POST /auth/login`, con el correo o el nombre de usuario, y envía `Authorization: Bearer <access-token>`
 en las llamadas autenticadas. Swagger describe los esquemas de entrada y salida.
 
 | Área | Rutas |
 | --- | --- |
-| Sesiones e invitaciones | `/auth/login`, `/auth/refresh`, `/auth/me`, `/invitations/redeem` |
+| Sesiones e invitaciones | `/auth/login`, `/auth/refresh`, `/auth/sessions`, `/auth/me`, `/invitations/redeem` |
 | Resumen guardado y disposición del panel | `/dashboard/readings`, `/api/v1/dashboard/layout` |
 | Cuentas vinculadas y aplicaciones | `/integrations/connections`, `/modules/apps` |
 | Multimedia y flujos | `/api/v1/jellyfin/dashboard`, `/api/v1/seerr`, `/api/v1/github-actions` |

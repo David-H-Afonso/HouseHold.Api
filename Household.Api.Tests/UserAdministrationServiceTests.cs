@@ -63,12 +63,33 @@ public sealed class UserAdministrationServiceTests
         await fixture.Db.SaveChangesAsync();
         var service = new UserAdministrationService(fixture.Db);
 
-        var result = await service.ResetPasswordAsync(admin.Id, target.Id, CancellationToken.None);
+        var result = await service.ResetPasswordAsync(admin.Id, target.Id, null, CancellationToken.None);
 
         Assert.NotNull(result.TemporaryPassword);
         Assert.True(target.RequiresPasswordChange);
         Assert.Equal(1, target.SessionVersion);
         Assert.NotNull(fixture.Db.RefreshTokens.Single().RevokedAt);
+    }
+
+    [Fact]
+    public async Task ChosenPassword_IsUsedAsItIsAndNotReturned()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        var admin = await fixture.AddUserAsync("admin@example.test");
+        var service = new UserAdministrationService(fixture.Db);
+        var created = await service.CreateUserAsync(
+            admin.Id, new AdminCreateUserRequest("new@example.test", "New User", "1"), CancellationToken.None);
+        Assert.Null(created.TemporaryPassword);
+        var target = fixture.Db.Users.Single(user => user.Email == "new@example.test");
+        Assert.False(target.RequiresPasswordChange);
+
+        var result = await service.ResetPasswordAsync(admin.Id, target.Id, "2", CancellationToken.None);
+
+        Assert.Equal((null, null), result);
+        Assert.False(target.RequiresPasswordChange);
+        Assert.True(BCrypt.Net.BCrypt.Verify("2", target.PasswordHash));
+        Assert.Equal("email_exists", (await service.CreateUserAsync(
+            admin.Id, new AdminCreateUserRequest("other@example.test", "NEW USER", "1"), CancellationToken.None)).Error);
     }
 
     [Fact]

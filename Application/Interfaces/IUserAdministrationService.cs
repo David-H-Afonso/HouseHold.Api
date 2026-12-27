@@ -19,6 +19,7 @@ public interface IUserAdministrationService
     Task<(string? TemporaryPassword, string? Error)> ResetPasswordAsync(
         Guid actorUserId,
         Guid userId,
+        string? chosenPassword,
         CancellationToken cancellationToken
     );
     Task<(InvitationCreatedDto? Invitation, string? Error)> CreateInvitationAsync(

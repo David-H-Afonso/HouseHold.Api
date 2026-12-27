@@ -2,6 +2,7 @@ namespace Household.Api.DTOs;
 
 // ── Requests ──────────────────────────────────────────────────────────────────
 
+/// <summary><paramref name="Email"/> also accepts the user name.</summary>
 public record LoginRequest(string Email, string Password);
 
 public record RefreshRequest(string RefreshToken, string? DeviceName = null);
@@ -38,5 +39,7 @@ public record UserDto(
     DateTime CreatedAt,
     DateTime UpdatedAt
 );
+
+public record UserSessionDto(Guid Id, string? Device, DateTime StartedAt, DateTime LastUsedAt, bool IsCurrent);
 
 public record MeResponse(Guid UserId, string Email, string UserName, bool IsAdmin, bool RequiresPasswordChange);
