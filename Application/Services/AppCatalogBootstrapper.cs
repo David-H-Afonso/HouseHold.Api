@@ -33,7 +33,7 @@ public sealed class AppCatalogBootstrapper(
         App("jellyfin", "Jellyfin", "Media", "Media server", "https://jellyfin.davidhormigafonso.work", true,
             "jellyfin", ["jellyfin"], "http://jellyfin:8096/System/Ping"),
         App("seerr", "Seerr", "Media", "Movie and series requests", "https://seerr.davidhormigafonso.work", true,
-            "big-bear-seerr", ["seerr"], "http://seerr:5055/api/v1/status"),
+            "big-bear-seerr", ["seerr"], "https://seerr.davidhormigafonso.work/api/v1/status"),
         App("qbittorrent", "qBittorrent", "Downloads", "Torrent download client", "https://qbittorrent.davidhormigafonso.work", false,
             "qbittorrent", ["qbittorrent"]),
         App("sonarr", "Sonarr", "Media", "Series automation", "https://sonarr.davidhormigafonso.work", false,
@@ -56,8 +56,6 @@ public sealed class AppCatalogBootstrapper(
             "jackett", ["jackett"]),
         App("prowlarr", "Prowlarr", "Media", "Indexer management", "https://prowlarr.davidhormigafonso.work", false,
             "prowlarr", ["prowlarr"]),
-        App("cloudflared", "Cloudflared", "Network", "Cloudflare tunnel agent (no web UI)", null, false,
-            "cloudflared", ["cloudflared"], "http://cloudflared:2000/ready"),
         App("flaresolverr", "FlareSolverr", "Network", "Proxy challenge solver", "http://192.168.0.32:8191", false,
             "flaresolverr", ["flaresolverr"]),
         App("homeassistant", "Home Assistant", "Home", "Home automation", "https://homeassistant.davidhormigafonso.work", true,
@@ -65,6 +63,9 @@ public sealed class AppCatalogBootstrapper(
         App("obsidian", "Obsidian", "Knowledge", "Obsidian vault workspace", "https://obsidian.davidhormigafonso.work", true,
             "obsidian", ["obsidian"]),
     ];
+
+    /// <summary>Apps removed from the server: hidden from the launcher and no longer probed.</summary>
+    private static readonly string[] RetiredIds = ["cloudflared"];
 
     public async Task EnsureSeededAsync(CancellationToken cancellationToken)
     {
@@ -195,6 +196,13 @@ public sealed class AppCatalogBootstrapper(
             };
             db.AllowedComposeApps.Add(policy);
             policiesById[seed.Id] = policy;
+        }
+
+        foreach (var id in RetiredIds)
+        {
+            if (importedById.ContainsKey(id)) continue;
+            if (existingById.TryGetValue(id, out var retired)) retired.Enabled = false;
+            if (policiesById.TryGetValue(id, out var policy)) db.AllowedComposeApps.Remove(policy);
         }
 
         await MigrateLegacyFavoriteIdsAsync(cancellationToken);

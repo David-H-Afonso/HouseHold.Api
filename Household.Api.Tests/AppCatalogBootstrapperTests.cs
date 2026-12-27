@@ -17,8 +17,8 @@ public sealed class AppCatalogBootstrapperTests
 
         await bootstrapper.EnsureSeededAsync(CancellationToken.None);
 
-        Assert.Equal(25, fixture.Db.AppLauncherItems.Count());
-        Assert.Equal(24, fixture.Db.AllowedComposeApps.Count());
+        Assert.Equal(24, fixture.Db.AppLauncherItems.Count());
+        Assert.Equal(23, fixture.Db.AllowedComposeApps.Count());
         Assert.Equal(
             "https://seerr.davidhormigafonso.work",
             fixture.Db.AppLauncherItems.Single(item => item.AppId == "seerr").OpenUrl);
@@ -52,8 +52,8 @@ public sealed class AppCatalogBootstrapperTests
 
         await bootstrapper.EnsureSeededAsync(CancellationToken.None);
 
-        Assert.Equal(25, fixture.Db.AppLauncherItems.Count());
-        Assert.Equal(24, fixture.Db.AllowedComposeApps.Count());
+        Assert.Equal(24, fixture.Db.AppLauncherItems.Count());
+        Assert.Equal(23, fixture.Db.AllowedComposeApps.Count());
         Assert.Equal("My requests", seerr.Name);
         Assert.Equal("https://custom.example.test", seerr.OpenUrl);
     }
@@ -136,7 +136,28 @@ public sealed class AppCatalogBootstrapperTests
             item.Enabled && item.AppId.ToLower() == "seerr"));
         var policy = Assert.Single(fixture.Db.AllowedComposeApps.Where(item => item.AppId.ToLower() == "seerr"));
         Assert.Equal("big-bear-seerr", policy.ProjectName);
-        Assert.Equal("http://seerr:5055/api/v1/status", policy.HealthCheckUrl);
+        Assert.Equal("https://seerr.davidhormigafonso.work/api/v1/status", policy.HealthCheckUrl);
+    }
+
+    [Fact]
+    public async Task Bootstrap_HidesRetiredAppsAndStopsProbingThem()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        fixture.Db.AppLauncherItems.Add(
+            new AppLauncherItem { AppId = "cloudflared", Name = "Cloudflared", Category = "Network", Enabled = true });
+        fixture.Db.AllowedComposeApps.Add(new AllowedComposeApp
+        {
+            AppId = "cloudflared",
+            DisplayName = "Cloudflared",
+            ComposePath = "cloudflared",
+            HealthCheckUrl = "http://cloudflared:2000/ready",
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        await CreateBootstrapper(fixture).EnsureSeededAsync(CancellationToken.None);
+
+        Assert.False(fixture.Db.AppLauncherItems.Single(item => item.AppId == "cloudflared").Enabled);
+        Assert.DoesNotContain(fixture.Db.AllowedComposeApps, item => item.AppId == "cloudflared");
     }
 
     [Fact]

@@ -64,7 +64,6 @@ public static class CasaOsUpdatePolicy
             ["bazarr"] = "bazarr",
             ["jackett"] = "jackett",
             ["prowlarr"] = "prowlarr",
-            ["cloudflared"] = "cloudflared",
             ["flaresolverr"] = "flaresolverr",
             ["homeassistant"] = "big-bear-home-assistant",
             ["obsidian"] = "obsidian",
