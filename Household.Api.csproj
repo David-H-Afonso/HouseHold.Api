@@ -4,7 +4,7 @@
         <TargetFramework>net10.0</TargetFramework>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
-        <Version>2.5.0</Version>
+        <Version>2.5.1</Version>
     </PropertyGroup>
     <ItemGroup>
         <Compile Remove="Household.Api.Tests\**\*.cs" />
@@ -21,6 +21,8 @@
                           Version="4.0.3" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer"
                           Version="10.0.15" />
+        <PackageReference Include="Microsoft.Bcl.Cryptography"
+                          Version="10.0.16" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design"
                           Version="10.0.15">
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
