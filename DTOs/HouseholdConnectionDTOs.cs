@@ -15,7 +15,8 @@ public record HouseholdConnectionDto(
     DateTime? LastValidatedAt,
     string? LastError,
     string? HostedSettingsUrl = null,
-    bool PersistentRefreshGrant = false
+    bool PersistentRefreshGrant = false,
+    IReadOnlyList<string>? MissingScopes = null
 );
 
 public record HouseholdAuthorizationResponse(string AuthorizationUrl);

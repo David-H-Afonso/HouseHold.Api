@@ -82,6 +82,7 @@ public static class HouseholdConnectionEndpoints
                 "/connections/{provider}",
                 async (
                     string provider,
+                    bool? localOnly,
                     HttpContext context,
                     HouseholdConsumerConnectionService service,
                     CancellationToken ct
@@ -93,7 +94,7 @@ public static class HouseholdConnectionEndpoints
                     if (userId is null)
                         return Results.Unauthorized();
 
-                    var result = await service.DisconnectAsync(userId.Value, provider, ct);
+                    var result = await service.DisconnectAsync(userId.Value, provider, localOnly ?? false, ct);
                     return result switch
                     {
                         HouseholdDisconnectResult.Success => Results.NoContent(),

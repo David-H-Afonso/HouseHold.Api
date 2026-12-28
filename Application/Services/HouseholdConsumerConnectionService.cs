@@ -102,6 +102,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             return new HouseholdAuthorizeResult(HouseholdAuthorizeResultKind.NotConfigured);
 
         var now = DateTime.UtcNow;
+        var attemptCutoff = now.AddDays(-1);
+        await _db.HouseholdAuthorizationAttempts.Where(attempt => attempt.ExpiresAt < attemptCutoff).ExecuteDeleteAsync(cancellationToken);
         _db.HouseholdAuthorizationAttempts.Add(
             new HouseholdAuthorizationAttempt
             {
@@ -199,6 +201,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         if (validated is null)
             return CallbackFailure(providerId, "invalid_token_response");
 
+        string? replacedGrant = null;
         var gate = _coordinator.Get(attempt.UserId, provider.Id);
         await gate.WaitAsync(cancellationToken);
         try
@@ -210,6 +213,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             connection ??= new HouseholdConsumerConnection { UserId = attempt.UserId, Provider = provider.Id };
             if (_db.Entry(connection).State == EntityState.Detached)
                 _db.HouseholdConsumerConnections.Add(connection);
+            else if (!string.Equals(connection.SourceConnectionId, validated.ConnectionId, StringComparison.Ordinal))
+                replacedGrant = TryUnprotect(connection.ProtectedRefreshToken);
 
             ApplyTokens(connection, validated, now);
             connection.Status = HouseholdConnectionStatus.Connected;
@@ -222,6 +227,10 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         {
             gate.Release();
         }
+
+        // The new link already works, so failing to close the one it replaces must not undo it.
+        if (replacedGrant is not null)
+            await TryRevokeAsync(provider, replacedGrant, CancellationToken.None);
 
         var redirectUrl = _providers.BuildCompletionUrl(provider.Id, success: true);
         return new HouseholdCallbackResult(redirectUrl, redirectUrl is not null);
@@ -354,7 +363,7 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         return await _db.HouseholdConsumerConnections.AsNoTracking()
             .Where(item => item.User.IsActive && !item.User.RequiresPasswordChange && allowed.Contains(item.Provider)
                 && (item.Status == HouseholdConnectionStatus.Connected || item.LastError == "provider_unavailable")
-                && (item.AccessTokenExpiresAt < idleCutoff || item.RefreshTokenExpiresAt < expiryCutoff)
+                && (item.LastError == "provider_unavailable" || item.AccessTokenExpiresAt < idleCutoff || item.RefreshTokenExpiresAt < expiryCutoff)
                 && (item.LastError != "provider_unavailable" || item.LastValidatedAt < retryCutoff))
             .OrderBy(item => item.RefreshTokenExpiresAt)
             .Select(item => item.Id).ToListAsync(ct);
@@ -368,9 +377,11 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         await GetAccessTokenAsync(connection, provider, true, connection.ProtectedAccessToken, ct);
     }
 
+    /// <param name="localOnly">Forget the link even when the application cannot confirm that it closed its side.</param>
     public async Task<HouseholdDisconnectResult> DisconnectAsync(
         Guid userId,
         string providerId,
+        bool localOnly,
         CancellationToken cancellationToken
     )
     {
@@ -387,50 +398,13 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             );
             if (connection is null)
                 return HouseholdDisconnectResult.NotFound;
-            if (!provider.Configured || provider.BaseUrl is null)
+            var refreshToken = TryUnprotect(connection.ProtectedRefreshToken);
+            var failure = !provider.Configured || provider.BaseUrl is null ? "provider_not_configured"
+                : refreshToken is null ? "token_unavailable"
+                : await TryRevokeAsync(provider, refreshToken, cancellationToken);
+            if (failure is not null && !localOnly)
             {
-                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "provider_not_configured", cancellationToken);
-                return HouseholdDisconnectResult.UpstreamFailure;
-            }
-
-            string refreshToken;
-            try
-            {
-                refreshToken = _tokenProtector.Unprotect(connection.ProtectedRefreshToken);
-            }
-            catch (CryptographicException)
-            {
-                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "token_unavailable", cancellationToken);
-                return HouseholdDisconnectResult.UpstreamFailure;
-            }
-
-            using var request = new HttpRequestMessage(
-                HttpMethod.Post,
-                $"{provider.BaseUrl}/api/integrations/household/v1/revoke"
-            )
-            {
-                Content = JsonContent.Create(new { token = refreshToken, tokenTypeHint = "refresh_token" }),
-            };
-
-            try
-            {
-                using var response = await _httpClientFactory
-                    .CreateClient("HouseholdProviders")
-                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "revocation_failed", cancellationToken);
-                    return HouseholdDisconnectResult.UpstreamFailure;
-                }
-            }
-            catch (HttpRequestException)
-            {
-                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "provider_unavailable", cancellationToken);
-                return HouseholdDisconnectResult.UpstreamFailure;
-            }
-            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, "provider_unavailable", cancellationToken);
+                await SetFailureAsync(connection, HouseholdConnectionStatus.Error, failure, cancellationToken);
                 return HouseholdDisconnectResult.UpstreamFailure;
             }
 
@@ -731,15 +705,38 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
         connection.GrantedScopes = JoinScopes(token.Scopes);
     }
 
-    private string? TryUnprotectAccessToken(HouseholdConsumerConnection connection)
+    private string? TryUnprotectAccessToken(HouseholdConsumerConnection connection) => TryUnprotect(connection.ProtectedAccessToken);
+
+    private string? TryUnprotect(string value)
     {
         try
         {
-            return _tokenProtector.Unprotect(connection.ProtectedAccessToken);
+            return _tokenProtector.Unprotect(value);
         }
         catch (CryptographicException)
         {
             return null;
+        }
+    }
+
+    /// <summary>Asks the application to close its side of the link. Returns why it could not, or null.</summary>
+    private async Task<string?> TryRevokeAsync(HouseholdProviderDefinition provider, string refreshToken, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{provider.BaseUrl}/api/integrations/household/v1/revoke")
+        {
+            Content = JsonContent.Create(new { token = refreshToken, tokenTypeHint = "refresh_token" }),
+        };
+        try
+        {
+            using var response = await _httpClientFactory
+                .CreateClient("HouseholdProviders")
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            return response.IsSuccessStatusCode ? null : "revocation_failed";
+        }
+        catch (Exception exception) when (
+            exception is HttpRequestException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return "provider_unavailable";
         }
     }
 
@@ -779,7 +776,8 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             connection.LastValidatedAt,
             connection.LastError,
             provider.HostedSettingsUrl,
-            connection.RefreshTokenExpiresAt == DateTime.MaxValue && connection.Status is not (HouseholdConnectionStatus.Expired or HouseholdConnectionStatus.Disconnected)
+            connection.RefreshTokenExpiresAt == DateTime.MaxValue && connection.Status is not (HouseholdConnectionStatus.Expired or HouseholdConnectionStatus.Disconnected),
+            provider.Scopes.Except(SplitScopes(connection.GrantedScopes), StringComparer.Ordinal).ToList()
         );
 
     private static HouseholdConnectionDto ToDisconnectedDto(HouseholdProviderDefinition provider) =>

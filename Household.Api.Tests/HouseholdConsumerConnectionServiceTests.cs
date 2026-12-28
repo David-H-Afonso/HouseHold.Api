@@ -223,6 +223,132 @@ public class HouseholdConsumerConnectionServiceTests
         Assert.Equal(1, handler.Count);
     }
 
+    [Fact]
+    public async Task AnUnreachableProviderIsRetriedSoonAndNotAfterADay()
+    {
+        await using var link = await Link.CreateAsync(new StubHandler(_ => throw new HttpRequestException("down")));
+        link.Row.AccessTokenExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        await link.Fixture.Db.SaveChangesAsync();
+
+        var access = await link.Service.GetAccessAsync(link.UserId, "doit", "tasks.read", false, null, CancellationToken.None);
+        Assert.Equal(HouseholdProviderAccessStatus.ProviderUnavailable, access.Status);
+        Assert.Empty(await link.Service.GetRenewalsDueAsync(CancellationToken.None));
+
+        link.Row.LastValidatedAt = DateTime.UtcNow.AddMinutes(-6);
+        await link.Fixture.Db.SaveChangesAsync();
+        Assert.Equal(link.Row.Id, Assert.Single(await link.Service.GetRenewalsDueAsync(CancellationToken.None)));
+    }
+
+    [Fact]
+    public async Task ALinkCanBeForgottenHereWhenTheProviderIsDown()
+    {
+        await using var link = await Link.CreateAsync(new StubHandler(_ => throw new HttpRequestException("down")));
+
+        Assert.Equal(HouseholdDisconnectResult.UpstreamFailure,
+            await link.Service.DisconnectAsync(link.UserId, "doit", false, CancellationToken.None));
+        Assert.Equal("provider_unavailable", link.Row.LastError);
+        Assert.Equal(HouseholdDisconnectResult.Success,
+            await link.Service.DisconnectAsync(link.UserId, "doit", true, CancellationToken.None));
+        Assert.Empty(await link.Fixture.Db.HouseholdConsumerConnections.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ALinkWithAnUnreadableTokenCanBeForgottenWithoutCallingTheProvider()
+    {
+        await using var link = await Link.CreateAsync(new StubHandler(_ => throw new InvalidOperationException("must not be called")));
+        link.Row.ProtectedRefreshToken = "written with a lost key";
+        await link.Fixture.Db.SaveChangesAsync();
+
+        Assert.Equal(HouseholdDisconnectResult.UpstreamFailure,
+            await link.Service.DisconnectAsync(link.UserId, "doit", false, CancellationToken.None));
+        Assert.Equal("token_unavailable", link.Row.LastError);
+        Assert.Equal(HouseholdDisconnectResult.Success,
+            await link.Service.DisconnectAsync(link.UserId, "doit", true, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task LinkingAgainAddsNewPermissionsAndClosesTheReplacedGrant(HttpStatusCode revocation)
+    {
+        var revoked = new List<string>();
+        const string scopes = "calendar.read profile.read tasks.complete tasks.create tasks.read tasks.undo";
+        var handler = new StubHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().Result);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/revoke"))
+            {
+                revoked.Add(body.RootElement.GetProperty("token").GetString()!);
+                return new HttpResponseMessage(revocation);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    tokenType = "Bearer", accessToken = "new-access", refreshToken = "new-refresh", expiresIn = 900,
+                    refreshExpiresIn = 2592000, persistentRefreshGrant = true, scope = scopes, connectionId = "new-connection",
+                    account = new { id = "account", displayName = "Account" },
+                }),
+            };
+        });
+        await using var link = await Link.CreateAsync(handler);
+        link.Fixture.Db.HouseholdAuthorizationAttempts.Add(new HouseholdAuthorizationAttempt
+        {
+            UserId = link.UserId, Provider = "doit", StateHash = "old", ProtectedCodeVerifier = "old", RedirectUri = "https://old.example",
+            RequestedScopes = "profile.read", ExpiresAt = DateTime.UtcNow.AddDays(-2),
+        });
+        await link.Fixture.Db.SaveChangesAsync();
+
+        var before = (await link.Service.GetConnectionsAsync(link.UserId, CancellationToken.None)).Single(item => item.Provider == "doit");
+        Assert.Equal(["calendar.read", "tasks.complete", "tasks.create", "tasks.undo"], before.MissingScopes!.Order());
+
+        var started = await link.Service.AuthorizeAsync(link.UserId, "doit", CancellationToken.None);
+        var state = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(started.AuthorizationUrl!).Query)["state"].ToString();
+        Assert.DoesNotContain(await link.Fixture.Db.HouseholdAuthorizationAttempts.AsNoTracking().ToListAsync(), item => item.StateHash == "old");
+        var result = await link.Service.HandleCallbackAsync("doit", "code", state, null, CancellationToken.None);
+
+        Assert.Contains("connection=connected", result.RedirectUrl);
+        Assert.Equal(["old-refresh"], revoked);
+        var after = (await link.Service.GetConnectionsAsync(link.UserId, CancellationToken.None)).Single(item => item.Provider == "doit");
+        Assert.Equal(HouseholdConnectionStatus.Connected, after.Status);
+        Assert.Empty(after.MissingScopes!);
+    }
+
+    private sealed class Link : IAsyncDisposable
+    {
+        public required UserSettingsServiceTests.TestDb Fixture { get; init; }
+        public required HouseholdConsumerConnection Row { get; init; }
+        public required HouseholdConsumerConnectionService Service { get; init; }
+        public Guid UserId => Row.UserId;
+
+        public static async Task<Link> CreateAsync(HttpMessageHandler handler)
+        {
+            var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+            var user = await fixture.AddUserAsync("linked@example.test");
+            var protection = new EphemeralDataProtectionProvider();
+            var protector = protection.CreateProtector("Household.ConsumerConnections.Tokens.v1");
+            var row = CreateConnection(user.Id, "Linked account", HouseholdConnectionStatus.Connected);
+            row.ProtectedAccessToken = protector.Protect("old-access");
+            row.ProtectedRefreshToken = protector.Protect("old-refresh");
+            row.RefreshTokenExpiresAt = DateTime.MaxValue;
+            fixture.Db.HouseholdConsumerConnections.Add(row);
+            await fixture.Db.SaveChangesAsync();
+            return new Link
+            {
+                Fixture = fixture, Row = row,
+                Service = new HouseholdConsumerConnectionService(fixture.Db, CreateRegistry(), new HouseholdConnectionCoordinator(),
+                    new TestHttpClientFactory(new HttpClient(handler)), protection),
+            };
+        }
+
+        public ValueTask DisposeAsync() => Fixture.DisposeAsync();
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(respond(request));
+    }
+
     private static User CreateUser(string email) =>
         new() { Email = email, UserName = email, PasswordHash = "test", IsActive = true };
 

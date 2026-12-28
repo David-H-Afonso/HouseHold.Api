@@ -29,6 +29,12 @@ Providers without the new token contract continue to use their existing expiry
 and rotation rules. Keep the existing provider images available for rollback;
 when rolling back a provider, its existing expiry and rotation policy applies.
 
+**Update access** appears when an application offers permissions that the link
+does not have yet. Linking again closes the grant it replaces. If an application
+does not confirm a disconnection, **Remove only from Household** forgets the link
+here; revoke it in the application too if it still lists Household. An
+unreachable application is tried again every five minutes.
+
 Jellyfin, Seerr and Komga use saved server API keys and are configured separately.
 For Komga, save the HTTPS origin as an administrator, then save an API key on
 each account. `Tracking__KomgaOrigin` overrides the address saved from the UI.
@@ -47,6 +53,12 @@ each account. `Tracking__KomgaOrigin` overrides the address saved from the UI.
 4. El indicador **No time-based expiry · revocable** confirma que el proveedor
    aceptó el permiso sin caducidad por tiempo. El acceso sigue siendo temporal y
    se renueva en segundo plano. Puedes revocar el permiso al desconectar.
+
+**Update access** aparece cuando una aplicación ofrece permisos que el vínculo
+aún no tiene. Al volver a vincular se cierra el permiso anterior. Si una
+aplicación no confirma la desconexión, **Remove only from Household** olvida el
+vínculo aquí; revócalo también en la aplicación si sigue apareciendo. Una
+aplicación que no responde se vuelve a probar cada cinco minutos.
 
 Para revertir una actualización del proveedor, usa su imagen anterior y conserva
 sus datos; se aplicarán sus reglas anteriores de renovación. Jellyfin, Seerr y
