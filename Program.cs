@@ -66,6 +66,8 @@ ApplyEnvOverride(builder.Configuration, "SeedSettings:AdminPassword", "SEED_ADMI
 ApplyEnvOverrideBool(builder.Configuration, "SeedSettings:AdminEnabled", "SEED_ADMIN_ENABLED");
 ApplyEnvOverrideBool(builder.Configuration, "SeedSettings:DemoDataEnabled", "DEMO_DATA_ENABLED");
 ApplyEnvOverride(builder.Configuration, "AppLauncherSettings:ConfigPath", "APP_LAUNCHER_CONFIG_PATH");
+ApplyEnvOverride(builder.Configuration, "AppLauncherSettings:CatalogDomain", "APP_CATALOG_DOMAIN");
+ApplyEnvOverride(builder.Configuration, "AppLauncherSettings:CatalogHost", "APP_CATALOG_HOST");
 ApplyEnvOverride(builder.Configuration, "DockerSettings:Mode", "DOCKER_MODE");
 ApplyEnvOverride(builder.Configuration, "DockerSettings:DockerHost", "DOCKER_HOST");
 ApplyEnvOverride(builder.Configuration, "DockerSettings:ComposeBin", "DOCKER_COMPOSE_BIN");

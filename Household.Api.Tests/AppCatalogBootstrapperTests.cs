@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Household.Api.Application.Interfaces;
 using Household.Api.Application.Services;
+using Household.Api.Configuration;
 using Household.Api.Infrastructure.AppLauncher;
 using Household.Api.Models.Integrations;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Household.Api.Tests;
 
@@ -20,10 +22,10 @@ public sealed class AppCatalogBootstrapperTests
         Assert.Equal(24, fixture.Db.AppLauncherItems.Count());
         Assert.Equal(23, fixture.Db.AllowedComposeApps.Count());
         Assert.Equal(
-            "https://seerr.davidhormigafonso.work",
+            "https://seerr.home.example.test",
             fixture.Db.AppLauncherItems.Single(item => item.AppId == "seerr").OpenUrl);
         Assert.Equal(
-            "https://gamesdatabase.davidhormigafonso.work",
+            "https://gamesdatabase.home.example.test",
             fixture.Db.AppLauncherItems.Single(item => item.AppId == "gamesdatabase").OpenUrl);
         Assert.DoesNotContain(fixture.Db.AllowedComposeApps, item => item.AppId == "casaos");
 
@@ -100,7 +102,7 @@ public sealed class AppCatalogBootstrapperTests
         Assert.Equal("Cinema", seerr.Category);
         Assert.Equal("Mounted description", seerr.Description);
         Assert.Equal("/icons/custom-seerr.svg", seerr.IconUrl);
-        Assert.Equal("https://seerr.davidhormigafonso.work", seerr.OpenUrl);
+        Assert.Equal("https://seerr.home.example.test", seerr.OpenUrl);
         Assert.False(seerr.Favorite);
     }
 
@@ -136,7 +138,7 @@ public sealed class AppCatalogBootstrapperTests
             item.Enabled && item.AppId.ToLower() == "seerr"));
         var policy = Assert.Single(fixture.Db.AllowedComposeApps.Where(item => item.AppId.ToLower() == "seerr"));
         Assert.Equal("big-bear-seerr", policy.ProjectName);
-        Assert.Equal("https://seerr.davidhormigafonso.work/api/v1/status", policy.HealthCheckUrl);
+        Assert.Equal("https://seerr.home.example.test/api/v1/status", policy.HealthCheckUrl);
     }
 
     [Fact]
@@ -180,10 +182,28 @@ public sealed class AppCatalogBootstrapperTests
         Assert.Equal("http://192.168.0.32:8081/health", policy.HealthCheckUrl);
     }
 
+    [Fact]
+    public async Task WithoutADomain_AddsOnlyConfiguredAppsAndKeepsTheOnesAlreadySaved()
+    {
+        await using var fixture = await UserSettingsServiceTests.TestDb.CreateAsync();
+        fixture.Db.AppLauncherItems.Add(
+            new AppLauncherItem { AppId = "seerr", Name = "Seerr", Category = "Media", Enabled = true, OpenUrl = "https://requests.example.test/" });
+        await fixture.Db.SaveChangesAsync();
+        var configured = new AppLauncherConfigItem { Id = "doit", Name = "DoIt", OpenUrl = "https://tasks.example.test" };
+
+        await CreateBootstrapper(fixture, [configured], new()).EnsureSeededAsync(CancellationToken.None);
+
+        Assert.Equal(["doit", "seerr"], fixture.Db.AppLauncherItems.Select(item => item.AppId).Order().ToArray());
+        Assert.StartsWith("https://tasks.example.test", fixture.Db.AppLauncherItems.Single(item => item.AppId == "doit").OpenUrl);
+        Assert.Equal("https://requests.example.test/api/v1/status",
+            fixture.Db.AllowedComposeApps.Single(item => item.AppId == "seerr").HealthCheckUrl);
+    }
+
     private static AppCatalogBootstrapper CreateBootstrapper(
         UserSettingsServiceTests.TestDb fixture,
-        IReadOnlyList<AppLauncherConfigItem>? items = null) =>
-        new(fixture.Db, new StubLoader(items ?? []), NullLogger<AppCatalogBootstrapper>.Instance);
+        IReadOnlyList<AppLauncherConfigItem>? items = null,
+        AppLauncherSettings? settings = null) =>
+        new(fixture.Db, new StubLoader(items ?? []), Options.Create(settings ?? new() { CatalogDomain = "home.example.test", CatalogHost = "192.168.0.32" }), NullLogger<AppCatalogBootstrapper>.Instance);
 
     private sealed class StubLoader(IReadOnlyList<AppLauncherConfigItem> items) : IAppLauncherConfigLoader
     {

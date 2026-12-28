@@ -1,66 +1,70 @@
 using System.Text.Json;
 using Household.Api.Application.Interfaces;
+using Household.Api.Configuration;
 using Household.Api.Data;
 using Household.Api.Infrastructure.AppLauncher;
 using Household.Api.Infrastructure.Integrations.CasaOs;
 using Household.Api.Models.Integrations;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Household.Api.Application.Services;
 
 public sealed class AppCatalogBootstrapper(
     AppDbContext db,
     IAppLauncherConfigLoader loader,
+    IOptions<AppLauncherSettings> options,
     ILogger<AppCatalogBootstrapper> logger)
 {
+    /// <summary>Known apps. {domain} and {host} come from the installation; without them only configured apps are added.</summary>
     private static readonly CatalogSeed[] Catalog =
     [
-        App("household", "Household", "Core", "Central home dashboard", "https://household.davidhormigafonso.work", true,
+        App("household", "Household", "Core", "Central home dashboard", "https://household.{domain}", true,
             "household", ["household-api", "household-front"], "http://household-api:8080/health"),
-        App("doit", "DoIt", "Productivity", "Task planning and routines", "https://doit.davidhormigafonso.work", true,
+        App("doit", "DoIt", "Productivity", "Task planning and routines", "https://doit.{domain}", true,
             "doit", ["doit-api", "doit-web"], "http://doit-api:8080/api/health"),
-        App("gamesdatabase", "Games Database", "Games", "Personal game collection", "https://gamesdatabase.davidhormigafonso.work", true,
+        App("gamesdatabase", "Games Database", "Games", "Personal game collection", "https://gamesdatabase.{domain}", true,
             "gamesdatabase", ["gamesdatabase-api", "gamesdatabase-web"], "http://gamesdatabase-api:8080/health"),
-        App("jellywatch", "Jellywatch", "Media", "Watch tracking and ratings", "https://jellywatch.davidhormigafonso.work", true,
+        App("jellywatch", "Jellywatch", "Media", "Watch tracking and ratings", "https://jellywatch.{domain}", true,
             "jellywatch", ["jellywatch-api", "jellywatch-web"], "http://jellywatch-api:8080/health"),
-        App("beastvault", "Beast Vault", "Collections", "Pokemon collection manager", "https://beastvault.davidhormigafonso.work", true,
+        App("beastvault", "Beast Vault", "Collections", "Pokemon collection manager", "https://beastvault.{domain}", true,
             "beastvault", ["beastvault-api", "beastvault-web"], "http://beastvault-api:8080/health"),
-        App("warcraftarchive", "Warcraft Archive", "Collections", "World of Warcraft progress tracker", "https://warcraftarchive.davidhormigafonso.work", true,
+        App("warcraftarchive", "Warcraft Archive", "Collections", "World of Warcraft progress tracker", "https://warcraftarchive.{domain}", true,
             "warcraftarchive", ["warcraftarchive-api", "warcraftarchive-front"], "http://warcraftarchive-api:8080/health"),
-        App("portafolio", "Portafolio", "Development", "Personal portfolio", "https://portafolio.davidhormigafonso.work", true,
+        App("portafolio", "Portafolio", "Development", "Personal portfolio", "https://portafolio.{domain}", true,
             "portafolio", ["portafolio"]),
-        Link("casaos", "CasaOS", "System", "CasaOS server dashboard", "http://192.168.0.32", true),
-        App("jellyfin", "Jellyfin", "Media", "Media server", "https://jellyfin.davidhormigafonso.work", true,
+        Link("casaos", "CasaOS", "System", "CasaOS server dashboard", "http://{host}", true),
+        App("jellyfin", "Jellyfin", "Media", "Media server", "https://jellyfin.{domain}", true,
             "jellyfin", ["jellyfin"], "http://jellyfin:8096/System/Ping"),
-        App("seerr", "Seerr", "Media", "Movie and series requests", "https://seerr.davidhormigafonso.work", true,
-            "big-bear-seerr", ["seerr"], "https://seerr.davidhormigafonso.work/api/v1/status"),
-        App("qbittorrent", "qBittorrent", "Downloads", "Torrent download client", "https://qbittorrent.davidhormigafonso.work", false,
+        App("seerr", "Seerr", "Media", "Movie and series requests", "https://seerr.{domain}", true,
+            "big-bear-seerr", ["seerr"], "/api/v1/status"),
+        App("qbittorrent", "qBittorrent", "Downloads", "Torrent download client", "https://qbittorrent.{domain}", false,
             "qbittorrent", ["qbittorrent"]),
-        App("sonarr", "Sonarr", "Media", "Series automation", "https://sonarr.davidhormigafonso.work", false,
+        App("sonarr", "Sonarr", "Media", "Series automation", "https://sonarr.{domain}", false,
             "sonarr", ["sonarr"]),
-        App("radarr", "Radarr", "Media", "Movie automation", "https://radarr.davidhormigafonso.work", false,
+        App("radarr", "Radarr", "Media", "Movie automation", "https://radarr.{domain}", false,
             "radarr", ["radarr"]),
-        Monitor("immich", "Immich", "Photos", "Photo and video library", "https://immich.davidhormigafonso.work", false,
+        Monitor("immich", "Immich", "Photos", "Photo and video library", "https://immich.{domain}", false,
             "big-bear-immich", ["immich_server", "immich_machine_learning", "immich_postgres", "immich_redis"]),
-        App("komga", "Komga", "Reading", "Comics and manga server", "https://komga.davidhormigafonso.work", false,
+        App("komga", "Komga", "Reading", "Comics and manga server", "https://komga.{domain}", false,
             "komga", ["komga"]),
-        App("wg-easy", "WireGuard Easy", "Network", "WireGuard VPN management", "https://wireguard.davidhormigafonso.work", false,
+        App("wg-easy", "WireGuard Easy", "Network", "WireGuard VPN management", "https://wireguard.{domain}", false,
             "wg-easy", ["wg-easy"]),
-        App("audiobookshelf", "Audiobookshelf", "Media", "Audiobook and podcast library", "https://audiobookshelf.davidhormigafonso.work", false,
+        App("audiobookshelf", "Audiobookshelf", "Media", "Audiobook and podcast library", "https://audiobookshelf.{domain}", false,
             "big-bear-audiobookshelf", ["audiobookshelf"]),
-        App("syncthing", "Syncthing", "System", "Continuous file synchronization", "https://syncthing.davidhormigafonso.work", false,
+        App("syncthing", "Syncthing", "System", "Continuous file synchronization", "https://syncthing.{domain}", false,
             "syncthing", ["syncthing"]),
-        App("bazarr", "Bazarr", "Media", "Subtitle automation", "https://bazarr.davidhormigafonso.work", false,
+        App("bazarr", "Bazarr", "Media", "Subtitle automation", "https://bazarr.{domain}", false,
             "bazarr", ["bazarr"]),
-        App("jackett", "Jackett", "Media", "Indexer proxy", "http://192.168.0.32:9117", false,
+        App("jackett", "Jackett", "Media", "Indexer proxy", "http://{host}:9117", false,
             "jackett", ["jackett"]),
-        App("prowlarr", "Prowlarr", "Media", "Indexer management", "https://prowlarr.davidhormigafonso.work", false,
+        App("prowlarr", "Prowlarr", "Media", "Indexer management", "https://prowlarr.{domain}", false,
             "prowlarr", ["prowlarr"]),
-        App("flaresolverr", "FlareSolverr", "Network", "Proxy challenge solver", "http://192.168.0.32:8191", false,
+        App("flaresolverr", "FlareSolverr", "Network", "Proxy challenge solver", "http://{host}:8191", false,
             "flaresolverr", ["flaresolverr"]),
-        App("homeassistant", "Home Assistant", "Home", "Home automation", "https://homeassistant.davidhormigafonso.work", true,
+        App("homeassistant", "Home Assistant", "Home", "Home automation", "https://homeassistant.{domain}", true,
             "big-bear-home-assistant", ["home-assistant"]),
-        App("obsidian", "Obsidian", "Knowledge", "Obsidian vault workspace", "https://obsidian.davidhormigafonso.work", true,
+        App("obsidian", "Obsidian", "Knowledge", "Obsidian vault workspace", "https://obsidian.{domain}", true,
             "obsidian", ["obsidian"]),
     ];
 
@@ -90,8 +94,11 @@ public sealed class AppCatalogBootstrapper(
         foreach (var seed in Catalog)
         {
             importedById.TryGetValue(seed.Id, out var configured);
+            var seedUrl = ResolveAddress(seed.OpenUrl);
             if (!existingById.TryGetValue(seed.Id, out var item))
             {
+                var openUrl = seedUrl ?? AppCatalogService.NormalizeBrowserUrl(configured?.OpenUrl, false);
+                if (openUrl is null && configured is null) continue;
                 item = new AppLauncherItem
                 {
                     AppId = seed.Id,
@@ -100,8 +107,8 @@ public sealed class AppCatalogBootstrapper(
                     Description = seed.Description,
                     IconUrl = seed.Id == "household" ? "/household-mark.svg" : null,
                     InternalUrl = NormalizeConfiguredUrl(configured?.InternalUrl),
-                    OpenUrl = seed.OpenUrl,
-                    ExternalUrl = seed.OpenUrl,
+                    OpenUrl = openUrl,
+                    ExternalUrl = openUrl,
                     Favorite = seed.Favorite,
                     Enabled = true,
                     AdminActionsEnabled = seed.CanUpdate,
@@ -110,10 +117,10 @@ public sealed class AppCatalogBootstrapper(
                 existingById[seed.Id] = item;
                 newlyCreatedIds.Add(seed.Id);
             }
-            else if (IsPlaceholderUrl(item.OpenUrl) && seed.OpenUrl is not null)
+            else if (IsPlaceholderUrl(item.OpenUrl) && seedUrl is not null)
             {
-                item.OpenUrl = seed.OpenUrl;
-                item.ExternalUrl = seed.OpenUrl;
+                item.OpenUrl = seedUrl;
+                item.ExternalUrl = seedUrl;
             }
 
             if (configured is not null)
@@ -165,9 +172,10 @@ public sealed class AppCatalogBootstrapper(
         }
         foreach (var seed in Catalog.Where(item => item.MonitoringEnabled))
         {
+            if (!existingById.TryGetValue(seed.Id, out var app)) continue;
             importedById.TryGetValue(seed.Id, out var configured);
             var healthCheckUrl = configured is null
-                ? seed.HealthCheckUrl
+                ? ResolveHealthCheck(seed.HealthCheckUrl, app.OpenUrl ?? ResolveAddress(seed.OpenUrl))
                 : NormalizeConfiguredUrl(configured.HealthCheckUrl);
             if (policiesById.TryGetValue(seed.Id, out var existingPolicy))
             {
@@ -237,7 +245,7 @@ public sealed class AppCatalogBootstrapper(
         string projectName,
         string[] containers,
         string? healthCheckUrl = null) =>
-        new(id, name, category, description, openUrl, favorite, true, true, projectName, containers, healthCheckUrl ?? openUrl);
+        new(id, name, category, description, openUrl, favorite, true, true, projectName, containers, healthCheckUrl);
 
     private static CatalogSeed Monitor(
         string id,
@@ -248,7 +256,7 @@ public sealed class AppCatalogBootstrapper(
         bool favorite,
         string projectName,
         string[] containers) =>
-        new(id, name, category, description, openUrl, favorite, true, false, projectName, containers, openUrl);
+        new(id, name, category, description, openUrl, favorite, true, false, projectName, containers, null);
 
     private static CatalogSeed Link(
         string id,
@@ -258,6 +266,19 @@ public sealed class AppCatalogBootstrapper(
         string? openUrl,
         bool favorite) =>
         new(id, name, category, description, openUrl, favorite, false, false, null, [], null);
+
+    private string? ResolveAddress(string? template)
+    {
+        var domain = TrimToNull(options.Value.CatalogDomain);
+        var host = TrimToNull(options.Value.CatalogHost);
+        if (template is null || domain is null && template.Contains("{domain}") || host is null && template.Contains("{host}"))
+            return null;
+        return AppCatalogService.NormalizeBrowserUrl(template.Replace("{domain}", domain).Replace("{host}", host), false)?.TrimEnd('/');
+    }
+
+    /// <summary>A path, or nothing, is checked at the address the app is opened with.</summary>
+    private static string? ResolveHealthCheck(string? seed, string? openUrl) =>
+        seed is null || seed.StartsWith('/') ? openUrl is null ? null : openUrl.TrimEnd('/') + seed : seed;
 
     private static bool IsPlaceholderUrl(string? value)
     {
