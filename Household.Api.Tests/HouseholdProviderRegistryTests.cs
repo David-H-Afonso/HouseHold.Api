@@ -27,13 +27,15 @@ public class HouseholdProviderRegistryTests
                     WarcraftArchiveOpenUrl = "https://warcraft.example",
                     TrailQuestBaseUrl = "https://trail.example",
                     TrailQuestOpenUrl = "https://trail.example",
+                    MealAgendaBaseUrl = "https://meals.example",
+                    MealAgendaOpenUrl = "https://meals.example",
                 }
             )
         );
 
         var providers = registry.GetAll();
         Assert.Equal(
-            ["doit", "games-database", "jellywatch", "beast-vault", "warcraft-archive", "trailquest"],
+            ["doit", "games-database", "jellywatch", "beast-vault", "warcraft-archive", "trailquest", "mealagenda"],
             providers.Select(provider => provider.Id)
         );
         Assert.All(providers, provider => Assert.True(provider.Configured));

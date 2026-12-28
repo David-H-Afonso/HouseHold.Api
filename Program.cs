@@ -14,6 +14,7 @@ using Household.Api.Infrastructure.Integrations.DoIt;
 using Household.Api.Infrastructure.Integrations.Docker;
 using Household.Api.Infrastructure.Integrations.GamesDatabase;
 using Household.Api.Infrastructure.Integrations.Jellywatch;
+using Household.Api.Infrastructure.Integrations.MealAgenda;
 using Household.Api.Infrastructure.Integrations.TrailQuest;
 using Household.Api.Infrastructure.Integrations.WarcraftArchive;
 using Household.Api.Infrastructure.Integrations.Jellyfin;
@@ -119,6 +120,8 @@ ApplyEnvOverride(
 );
 ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:TrailQuestBaseUrl", "TRAILQUEST_BASE_URL");
 ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:TrailQuestOpenUrl", "TRAILQUEST_OPEN_URL");
+ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:MealAgendaBaseUrl", "MEALAGENDA_BASE_URL");
+ApplyEnvOverride(builder.Configuration, "HouseholdConnectionSettings:MealAgendaOpenUrl", "MEALAGENDA_OPEN_URL");
 
 // CORS: support comma-separated FRONTEND_URL or CORS_ALLOWED_ORIGINS
 var corsOriginEnv =
@@ -475,6 +478,7 @@ builder.Services.AddHttpClient<IGamesDatabaseClient, GamesDatabaseClient>().Conf
 builder.Services.AddHttpClient<IJellywatchClient, JellywatchClient>().ConfigurePrimaryHttpMessageHandler(NoRedirectHandler);
 builder.Services.AddHttpClient<IBeastVaultClient, BeastVaultClient>().ConfigurePrimaryHttpMessageHandler(NoRedirectHandler);
 builder.Services.AddHttpClient<IWarcraftArchiveClient, WarcraftArchiveClient>().ConfigurePrimaryHttpMessageHandler(NoRedirectHandler);
+builder.Services.AddHttpClient<MealAgendaClient>().ConfigurePrimaryHttpMessageHandler(NoRedirectHandler);
 builder.Services.AddHttpClient<TrailQuestClient>().ConfigurePrimaryHttpMessageHandler(NoRedirectHandler);
 builder.Services.AddSingleton<JellyfinImageGrants>();
 builder.Services.AddHttpClient<IJellyfinService, JellyfinService>().ConfigurePrimaryHttpMessageHandler(NoRedirectHandler);

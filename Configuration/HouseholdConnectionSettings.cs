@@ -21,4 +21,6 @@ public class HouseholdConnectionSettings
     public string? WarcraftArchiveOpenUrl { get; set; }
     public string? TrailQuestBaseUrl { get; set; }
     public string? TrailQuestOpenUrl { get; set; }
+    public string? MealAgendaBaseUrl { get; set; }
+    public string? MealAgendaOpenUrl { get; set; }
 }

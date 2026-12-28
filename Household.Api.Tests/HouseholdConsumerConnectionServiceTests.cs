@@ -46,13 +46,13 @@ public class HouseholdConsumerConnectionServiceTests
 
         var result = await service.GetConnectionsAsync(userA.Id, CancellationToken.None);
 
-        Assert.Equal(6, result.Count);
+        Assert.Equal(7, result.Count);
         Assert.Equal(DateTimeKind.Utc, result.Single(item => item.Provider == "doit").ConnectedAt!.Value.Kind);
         var doIt = result.Single(item => item.Provider == "doit");
         Assert.Equal(HouseholdConnectionStatus.Connected, doIt.Status);
         Assert.Equal("Account A", doIt.AccountDisplayName);
         Assert.DoesNotContain(result, item => item.AccountDisplayName == "Account B");
-        Assert.Equal(5, result.Count(item => item.Status == HouseholdConnectionStatus.Disconnected));
+        Assert.Equal(6, result.Count(item => item.Status == HouseholdConnectionStatus.Disconnected));
     }
 
     [Fact]

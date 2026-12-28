@@ -44,7 +44,7 @@ public sealed class UserSettingsServiceTests
         var layout = await service.GetLayoutAsync(user.Id, CancellationToken.None);
         await service.UpdateLayoutAsync(user.Id, new(1, layout.Widgets.Select(item => item with { Visible = item.Type != "trailquest" }).ToArray()), CancellationToken.None);
 
-        var older = layout.Widgets.Where(item => item.Type != "trailquest").Select((item, position) => item with { Position = position }).ToArray();
+        var older = layout.Widgets.Where(item => item.Type is not ("trailquest" or "mealagenda")).Select((item, position) => item with { Position = position }).ToArray();
         var saved = await service.UpdateLayoutAsync(user.Id, new(1, older), CancellationToken.None);
 
         Assert.Equal(layout.Widgets.Count, saved.Widgets.Count);

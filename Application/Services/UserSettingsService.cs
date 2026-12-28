@@ -26,10 +26,11 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
         new("github-actions", "GitHub Actions", "medium", ["small", "medium", "large"], false),
         new("tracking", "Seguimiento", "medium", ["small", "medium", "large"], true),
         new("trailquest", "TrailQuest", "medium", ["small", "medium", "large"], true),
+        new("mealagenda", "MealAgenda", "medium", ["small", "medium", "large"], true),
     ];
 
     /// <summary>Widgets added after the first layout version. A page opened before the update does not send them.</summary>
-    private static readonly string[] LaterWidgets = ["tracking", "trailquest"];
+    private static readonly string[] LaterWidgets = ["tracking", "trailquest", "mealagenda"];
 
     public async Task<UserPreferencesDto> GetPreferencesAsync(Guid userId, CancellationToken cancellationToken)
     {

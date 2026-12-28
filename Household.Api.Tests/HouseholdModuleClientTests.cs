@@ -5,6 +5,7 @@ using Household.Api.Configuration;
 using Household.Api.Infrastructure.Integrations.BeastVault;
 using Household.Api.Infrastructure.Integrations.DoIt;
 using Household.Api.Infrastructure.Integrations.Jellywatch;
+using Household.Api.Infrastructure.Integrations.MealAgenda;
 using Household.Api.Infrastructure.Integrations.TrailQuest;
 using Household.Api.Infrastructure.Integrations.WarcraftArchive;
 using Microsoft.Extensions.Options;
@@ -60,6 +61,23 @@ public class HouseholdModuleClientTests
         Assert.Equal("Shibuya", result.Journey!.NextCheckpoint);
         Assert.Equal("/api/integrations/household/v1/summary", handler.Requests.Single().Uri?.AbsolutePath);
         AssertAccess(access, userId, "trailquest", "steps.read");
+    }
+
+    [Fact]
+    public async Task MealAgendaSummary_AsksForTheDayOfThePerson()
+    {
+        var userId = Guid.NewGuid();
+        var handler = new RecordingHandler(_ => JsonResponse("""
+            {"date":"2026-12-28","meals":[{"id":7,"title":"Lentejas","time":"14:00","type":"meal","servings":2.5,"done":false},{"id":8,"title":"Caldo","time":null,"type":"prep","servings":4,"done":true}],"toBuy":null}
+            """));
+        var access = new StubAccessService("meal-token");
+
+        var result = await new MealAgendaClient(new HttpClient(handler), access).GetSummaryAsync(userId, "2026-12-28", CancellationToken.None);
+
+        Assert.Equal(["Lentejas", "Caldo"], result.Meals!.Select(meal => meal.Title));
+        Assert.Null(result.ToBuy);
+        Assert.Equal("/api/integrations/household/v1/summary?date=2026-12-28", handler.Requests.Single().Uri?.PathAndQuery);
+        AssertAccess(access, userId, "mealagenda", "mealplan.read");
     }
 
     [Fact]

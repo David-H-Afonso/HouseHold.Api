@@ -36,6 +36,7 @@ public class HouseholdProviderRegistry
             new("beast-vault", "Beast Vault", _settings.BeastVaultBaseUrl, _settings.BeastVaultOpenUrl, "/integrations/household/authorize", ["profile.read", "pokemon.read", "pokemon.favorite.write", "pokemon.notes.write", "pokemon.download"]),
             new("warcraft-archive", "Warcraft Archive", _settings.WarcraftArchiveBaseUrl, _settings.WarcraftArchiveOpenUrl, "/#/integrations/household/authorize", ["profile.read", "dashboard.read", "tracking.status.write"]),
             new("trailquest", "TrailQuest", _settings.TrailQuestBaseUrl, _settings.TrailQuestOpenUrl, "/integrations/household/authorize", ["profile.read", "steps.read", "journey.read"]),
+            new("mealagenda", "MealAgenda", _settings.MealAgendaBaseUrl, _settings.MealAgendaOpenUrl, "/integrations/household/authorize", ["profile.read", "mealplan.read", "shopping.read"]),
         ];
     }
 

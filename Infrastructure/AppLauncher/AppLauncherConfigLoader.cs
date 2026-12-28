@@ -119,6 +119,10 @@ public class AppLauncherConfigLoader : IAppLauncherConfigLoader
             {
                 CreateProvider("trailquest", "TrailQuest", "Health", "Steps and walking adventures", _connection.TrailQuestBaseUrl, _connection.TrailQuestOpenUrl, healthPath: "api/v1/health", iconPath: "favicon.svg"),
             },
+            .. string.IsNullOrWhiteSpace(_connection.MealAgendaOpenUrl) ? [] : new[]
+            {
+                CreateProvider("mealagenda", "MealAgenda", "Home", "Recipes, meal plan and shopping", _connection.MealAgendaBaseUrl, _connection.MealAgendaOpenUrl, healthPath: "health", iconPath: "favicon.png"),
+            },
         ];
     }
 

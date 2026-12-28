@@ -7,6 +7,7 @@ using Household.Api.Application.Exceptions;
 using Household.Api.Application.Interfaces;
 using Household.Api.Data;
 using Household.Api.DTOs;
+using Household.Api.Infrastructure.Integrations.MealAgenda;
 using Household.Api.Infrastructure.Integrations.TrailQuest;
 using Household.Api.Models.Integrations;
 using Household.Api.Tracking;
@@ -39,6 +40,7 @@ public sealed class DashboardReadingsService(
             ["jellywatch"] = ("jellywatch", "activity.read"),
             ["warcraft"] = ("warcraft-archive", "dashboard.read"),
             ["pokemon"] = ("beast-vault", "pokemon.read"),
+            ["mealagenda"] = ("mealagenda", "mealplan.read"),
             ["trailquest"] = ("trailquest", "steps.read"),
         };
 
@@ -298,6 +300,7 @@ public sealed class DashboardReadingsService(
             "pokemon" => (await services.GetRequiredService<IBeastVaultClient>().GetPokemonAsync(id, null,
                 plan.PokemonMode == "tag" && plan.PokemonTag is { } tag ? [tag] : [], plan.SpriteSource, 0, 12,
                 plan.PokemonMode == "favorites" ? true : null, ct)).Items,
+            "mealagenda" => await services.GetRequiredService<MealAgendaClient>().GetSummaryAsync(id, plan.Date, ct),
             "trailquest" => await services.GetRequiredService<TrailQuestClient>().GetSummaryAsync(id, ct),
             "jellyfin" => await services.GetRequiredService<IJellyfinService>().GetHomeAsync(id, ct),
             "apps" => await services.GetRequiredService<IAppCatalogService>().GetDashboardAppsAsync(id, ct),
