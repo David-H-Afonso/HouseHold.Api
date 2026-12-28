@@ -5,6 +5,7 @@ using Household.Api.Configuration;
 using Household.Api.Infrastructure.Integrations.BeastVault;
 using Household.Api.Infrastructure.Integrations.DoIt;
 using Household.Api.Infrastructure.Integrations.Jellywatch;
+using Household.Api.Infrastructure.Integrations.TrailQuest;
 using Household.Api.Infrastructure.Integrations.WarcraftArchive;
 using Microsoft.Extensions.Options;
 
@@ -41,6 +42,24 @@ public class HouseholdModuleClientTests
         Assert.Contains("date=2026-07-23", handler.Requests.Single().Uri?.Query);
         Assert.Contains("timeZoneId=Europe%2FMadrid", handler.Requests.Single().Uri?.Query);
         AssertAccess(access, userId, "doit", "tasks.read");
+    }
+
+    [Fact]
+    public async Task TrailQuestSummary_ReadsStepsAndJourneyForThePersonAsking()
+    {
+        var userId = Guid.NewGuid();
+        var handler = new RecordingHandler(_ => JsonResponse("""
+            {"date":"2026-12-28","steps":{"today":4321,"goal":8000,"distanceKm":3.1},
+             "journey":{"name":"Tokio, paso a paso","region":"Tokio","distanceKm":3.1,"totalKm":21.9,"progressPercent":14.2,"nextCheckpoint":"Shibuya","nextCheckpointRemainingKm":0.8}}
+            """));
+        var access = new StubAccessService("trail-token");
+
+        var result = await new TrailQuestClient(new HttpClient(handler), access).GetSummaryAsync(userId, CancellationToken.None);
+
+        Assert.Equal(4321, result.Steps!.Today);
+        Assert.Equal("Shibuya", result.Journey!.NextCheckpoint);
+        Assert.Equal("/api/integrations/household/v1/summary", handler.Requests.Single().Uri?.AbsolutePath);
+        AssertAccess(access, userId, "trailquest", "steps.read");
     }
 
     [Fact]

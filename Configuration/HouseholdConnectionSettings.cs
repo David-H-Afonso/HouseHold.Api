@@ -19,4 +19,6 @@ public class HouseholdConnectionSettings
     public string? BeastVaultOpenUrl { get; set; }
     public string? WarcraftArchiveBaseUrl { get; set; }
     public string? WarcraftArchiveOpenUrl { get; set; }
+    public string? TrailQuestBaseUrl { get; set; }
+    public string? TrailQuestOpenUrl { get; set; }
 }

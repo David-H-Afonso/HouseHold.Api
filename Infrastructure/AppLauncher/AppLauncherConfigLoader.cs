@@ -115,6 +115,10 @@ public class AppLauncherConfigLoader : IAppLauncherConfigLoader
             CreateProvider("jellywatch", "Jellywatch", "Media", "Watch tracking and ratings", _connection.JellywatchBaseUrl, _connection.JellywatchOpenUrl, iconPath: "logo.png"),
             CreateProvider("beastvault", "Beast Vault", "Collections", "Pokemon collection manager", _connection.BeastVaultBaseUrl, _connection.BeastVaultOpenUrl),
             CreateProvider("warcraftarchive", "Warcraft Archive", "Collections", "World of Warcraft progress tracker", _connection.WarcraftArchiveBaseUrl, _connection.WarcraftArchiveOpenUrl),
+            .. string.IsNullOrWhiteSpace(_connection.TrailQuestOpenUrl) ? [] : new[]
+            {
+                CreateProvider("trailquest", "TrailQuest", "Health", "Steps and walking adventures", _connection.TrailQuestBaseUrl, _connection.TrailQuestOpenUrl, healthPath: "api/v1/health", iconPath: "favicon.svg"),
+            },
         ];
     }
 

@@ -38,6 +38,8 @@ public sealed class GitHubActionsMonitor : IGitHubActionsMonitor
         "David-H-Afonso/DoIt.Api",
         "David-H-Afonso/WarcraftArchive.Front",
         "David-H-Afonso/WarcraftArchive.Api",
+        "David-H-Afonso/TrailQuest.Front",
+        "David-H-Afonso/TrailQuest.Api",
         "David-H-Afonso/HouseHold.Front",
         "David-H-Afonso/HouseHold.Api",
     ];

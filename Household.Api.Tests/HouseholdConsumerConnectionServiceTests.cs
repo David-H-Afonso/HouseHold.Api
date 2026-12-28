@@ -18,7 +18,7 @@ namespace Household.Api.Tests;
 public class HouseholdConsumerConnectionServiceTests
 {
     [Fact]
-    public async Task GetConnections_ReturnsFiveProvidersAndIsolatesUsers()
+    public async Task GetConnections_ReturnsEveryProviderAndIsolatesUsers()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -34,6 +34,7 @@ public class HouseholdConsumerConnectionServiceTests
             CreateConnection(userB.Id, "Account B", HouseholdConnectionStatus.Error)
         );
         await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
 
         var service = new HouseholdConsumerConnectionService(
             db,
@@ -45,12 +46,13 @@ public class HouseholdConsumerConnectionServiceTests
 
         var result = await service.GetConnectionsAsync(userA.Id, CancellationToken.None);
 
-        Assert.Equal(5, result.Count);
+        Assert.Equal(6, result.Count);
+        Assert.Equal(DateTimeKind.Utc, result.Single(item => item.Provider == "doit").ConnectedAt!.Value.Kind);
         var doIt = result.Single(item => item.Provider == "doit");
         Assert.Equal(HouseholdConnectionStatus.Connected, doIt.Status);
         Assert.Equal("Account A", doIt.AccountDisplayName);
         Assert.DoesNotContain(result, item => item.AccountDisplayName == "Account B");
-        Assert.Equal(4, result.Count(item => item.Status == HouseholdConnectionStatus.Disconnected));
+        Assert.Equal(5, result.Count(item => item.Status == HouseholdConnectionStatus.Disconnected));
     }
 
     [Fact]

@@ -25,7 +25,11 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
         new("jellyfin", "Jellyfin", "medium", ["medium", "large"], true),
         new("github-actions", "GitHub Actions", "medium", ["small", "medium", "large"], false),
         new("tracking", "Seguimiento", "medium", ["small", "medium", "large"], true),
+        new("trailquest", "TrailQuest", "medium", ["small", "medium", "large"], true),
     ];
+
+    /// <summary>Widgets added after the first layout version. A page opened before the update does not send them.</summary>
+    private static readonly string[] LaterWidgets = ["tracking", "trailquest"];
 
     public async Task<UserPreferencesDto> GetPreferencesAsync(Guid userId, CancellationToken cancellationToken)
     {
@@ -112,11 +116,11 @@ public sealed class UserSettingsService(AppDbContext db) : IUserSettingsService
     )
     {
         var widgets = request.Widgets;
-        if (widgets.Count == Catalog.Count - 1 && widgets.All(widget => widget.Type != "tracking"))
+        foreach (var type in LaterWidgets.Where(type => widgets.All(widget => widget.Type != type)))
         {
-            var tracking = await db.DashboardWidgets.AsNoTracking().SingleOrDefaultAsync(item => item.UserId == userId && item.WidgetType == "tracking", cancellationToken);
-            widgets = widgets.Append(new DashboardLayoutItemDto("tracking", widgets.Count, tracking?.Enabled ?? true,
-                tracking?.Size ?? "medium", tracking?.SettingsJson)).ToArray();
+            var saved = await db.DashboardWidgets.AsNoTracking().SingleOrDefaultAsync(item => item.UserId == userId && item.WidgetType == type, cancellationToken);
+            widgets = widgets.Append(new DashboardLayoutItemDto(type, widgets.Count, saved?.Enabled ?? true,
+                saved?.Size ?? "medium", saved?.SettingsJson)).ToArray();
         }
         if (request.SchemaVersion != CurrentSchemaVersion || widgets.Count != Catalog.Count)
             throw new ArgumentException("Dashboard layout schema is invalid.");

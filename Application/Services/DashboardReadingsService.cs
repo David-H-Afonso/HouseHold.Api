@@ -7,6 +7,7 @@ using Household.Api.Application.Exceptions;
 using Household.Api.Application.Interfaces;
 using Household.Api.Data;
 using Household.Api.DTOs;
+using Household.Api.Infrastructure.Integrations.TrailQuest;
 using Household.Api.Models.Integrations;
 using Household.Api.Tracking;
 using Microsoft.EntityFrameworkCore;
@@ -38,6 +39,7 @@ public sealed class DashboardReadingsService(
             ["jellywatch"] = ("jellywatch", "activity.read"),
             ["warcraft"] = ("warcraft-archive", "dashboard.read"),
             ["pokemon"] = ("beast-vault", "pokemon.read"),
+            ["trailquest"] = ("trailquest", "steps.read"),
         };
 
     public async Task<IReadOnlyDictionary<string, DashboardReadingDto>> ReadAsync(Guid userId, CancellationToken ct)
@@ -296,6 +298,7 @@ public sealed class DashboardReadingsService(
             "pokemon" => (await services.GetRequiredService<IBeastVaultClient>().GetPokemonAsync(id, null,
                 plan.PokemonMode == "tag" && plan.PokemonTag is { } tag ? [tag] : [], plan.SpriteSource, 0, 12,
                 plan.PokemonMode == "favorites" ? true : null, ct)).Items,
+            "trailquest" => await services.GetRequiredService<TrailQuestClient>().GetSummaryAsync(id, ct),
             "jellyfin" => await services.GetRequiredService<IJellyfinService>().GetHomeAsync(id, ct),
             "apps" => await services.GetRequiredService<IAppCatalogService>().GetDashboardAppsAsync(id, ct),
             "github-actions" => await services.GetRequiredService<IGitHubActionsMonitor>().GetForUserAsync(id, ct),

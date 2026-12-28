@@ -22,6 +22,7 @@
 | Jellywatch | 1.2.0 | `jellywatch` |
 | Beast Vault | 1.2.0 | `beast-vault` |
 | Warcraft Archive | 1.1.0 | `warcraft-archive` |
+| TrailQuest | 1.2.0 | `trailquest` |
 
 Use the exact URI shown by Household for your deployment. With the default
 same-origin web proxy, the public callback includes `/api/integrations/callback/`.
@@ -34,6 +35,10 @@ does not have yet. Linking again closes the grant it replaces. If an application
 does not confirm a disconnection, **Remove only from Household** forgets the link
 here; revoke it in the application too if it still lists Household. An
 unreachable application is tried again every five minutes.
+
+TrailQuest needs `TRAILQUEST_BASE_URL` and `TRAILQUEST_OPEN_URL` in Household, and
+the exact callback in its own `Household__RedirectUris`. The base URL must be one of
+the origins TrailQuest already accepts.
 
 Jellyfin, Seerr and Komga use saved server API keys and are configured separately.
 For Komga, save the HTTPS origin as an administrator, then save an API key on

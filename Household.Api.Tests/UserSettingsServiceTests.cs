@@ -36,6 +36,22 @@ public sealed class UserSettingsServiceTests
     }
 
     [Fact]
+    public async Task LayoutSavedByAPageOpenedBeforeTheUpdateKeepsTheNewWidgets()
+    {
+        await using var fixture = await TestDb.CreateAsync();
+        var user = await fixture.AddUserAsync("older-page@example.test");
+        var service = new UserSettingsService(fixture.Db);
+        var layout = await service.GetLayoutAsync(user.Id, CancellationToken.None);
+        await service.UpdateLayoutAsync(user.Id, new(1, layout.Widgets.Select(item => item with { Visible = item.Type != "trailquest" }).ToArray()), CancellationToken.None);
+
+        var older = layout.Widgets.Where(item => item.Type != "trailquest").Select((item, position) => item with { Position = position }).ToArray();
+        var saved = await service.UpdateLayoutAsync(user.Id, new(1, older), CancellationToken.None);
+
+        Assert.Equal(layout.Widgets.Count, saved.Widgets.Count);
+        Assert.False(saved.Widgets.Single(item => item.Type == "trailquest").Visible);
+    }
+
+    [Fact]
     public async Task FirstRead_LeavesTimezoneUnsetUntilBrowserPatchesIt()
     {
         await using var fixture = await TestDb.CreateAsync();

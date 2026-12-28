@@ -772,13 +772,16 @@ public class HouseholdConsumerConnectionService : IHouseholdProviderAccessServic
             connection.Status == HouseholdConnectionStatus.Connected || connection.LastError == "provider_unavailable" ? connection.AccountDisplayName : null,
             connection.Status == HouseholdConnectionStatus.Connected || connection.LastError == "provider_unavailable" ? connection.AccountId : null,
             SplitScopes(connection.GrantedScopes).Order(StringComparer.Ordinal).ToList(),
-            connection.ConnectedAt,
-            connection.LastValidatedAt,
+            Utc(connection.ConnectedAt),
+            Utc(connection.LastValidatedAt),
             connection.LastError,
             provider.HostedSettingsUrl,
             connection.RefreshTokenExpiresAt == DateTime.MaxValue && connection.Status is not (HouseholdConnectionStatus.Expired or HouseholdConnectionStatus.Disconnected),
             provider.Scopes.Except(SplitScopes(connection.GrantedScopes), StringComparer.Ordinal).ToList()
         );
+
+    // SQLite returns dates without a zone; the browser would read them as local time.
+    private static DateTime? Utc(DateTime? value) => value is { } date ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : null;
 
     private static HouseholdConnectionDto ToDisconnectedDto(HouseholdProviderDefinition provider) =>
         new(
